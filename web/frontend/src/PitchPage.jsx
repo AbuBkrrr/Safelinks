@@ -12,22 +12,22 @@ const CUR = { NG: "NGN", KE: "KES", GH: "GHS", ZA: "ZAR", UG: "UGX", TZ: "TZS", 
 
 const TX = {
   en: { tag: "Your own WiFi business, in a day", h1: "Sell internet under your own brand", sub: "Turn any MikroTik router into a paid WiFi hotspot. Customers pay by transfer, card or USSD and get online instantly; the money goes straight to your bank.",
-    cta: "Start free 7-day trial", demo: "Request a demo", how: "How it works",
+    cta: "Start free {n}-day trial", join: "Create your account", demo: "Request a demo", how: "How it works",
     steps: ["Create your account (2 minutes, no card)", "Paste one line into your router: hotspot, WiFi and payments are set up for you", "Customers connect, pay and browse. You get paid the same day"],
     feats: [["Instant payments", "Bank transfer, card and USSD. Customers are online seconds after paying."], ["Same-day payouts", "Your share goes straight to your bank account, automatically."], ["Any MikroTik router", "One line sets up hotspot, WiFi, speed limits and devices per plan."], ["Grow on autopilot", "Expiry reminders, auto-renew wallet, free trials, referrals and promo codes."], ["See your money", "Daily earnings on WhatsApp, revenue by plan, hour and router."], ["Your brand", "Your name, colours and prices on every customer screen."]],
     price: "Simple monthly license", per: "/month", clients: "clients", form: "Talk to us", name: "Your name", phone: "Phone / WhatsApp", email: "Email", company: "Business name (optional)", msg: "Where will you sell WiFi? (optional)", send: "Send", sent: "Thanks! We'll contact you shortly.", trust: "Built for cafés, hostels, estates, schools, churches and offices.", footer: "SAFE_Links by A I Brains Ventures" },
   fr: { tag: "Votre entreprise WiFi, en un jour", h1: "Vendez Internet sous votre propre marque", sub: "Transformez n'importe quel routeur MikroTik en hotspot WiFi payant. Les clients paient par virement, carte ou USSD et sont connectés immédiatement ; l'argent arrive directement sur votre compte.",
-    cta: "Essai gratuit de 7 jours", demo: "Demander une démo", how: "Comment ça marche",
+    cta: "Essai gratuit de {n} jours", join: "Créer votre compte", demo: "Demander une démo", how: "Comment ça marche",
     steps: ["Créez votre compte (2 minutes, sans carte)", "Collez une ligne dans votre routeur : hotspot, WiFi et paiements configurés", "Les clients se connectent, paient et naviguent. Vous êtes payé le jour même"],
     feats: [["Paiements instantanés", "Virement, carte et USSD. Le client est en ligne quelques secondes après avoir payé."], ["Versements le jour même", "Votre part arrive automatiquement sur votre compte bancaire."], ["Tout routeur MikroTik", "Une ligne configure hotspot, WiFi, débit et appareils par forfait."], ["Croissance automatique", "Rappels d'expiration, renouvellement automatique, essais gratuits, parrainage."], ["Suivez vos revenus", "Gains du jour sur WhatsApp, revenus par forfait, heure et routeur."], ["Votre marque", "Votre nom, vos couleurs et vos prix sur chaque écran client."]],
     price: "Licence mensuelle simple", per: "/mois", clients: "clients", form: "Parlez-nous", name: "Votre nom", phone: "Téléphone / WhatsApp", email: "E-mail", company: "Entreprise (facultatif)", msg: "Où vendrez-vous le WiFi ? (facultatif)", send: "Envoyer", sent: "Merci ! Nous vous contacterons bientôt.", trust: "Pour cafés, auberges, résidences, écoles, églises et bureaux.", footer: "SAFE_Links par A I Brains Ventures" },
   pt: { tag: "O seu negócio de WiFi, num dia", h1: "Venda internet com a sua própria marca", sub: "Transforme qualquer router MikroTik num hotspot WiFi pago. Os clientes pagam por transferência, cartão ou USSD e ficam online na hora; o dinheiro vai direto para a sua conta.",
-    cta: "Teste grátis de 7 dias", demo: "Pedir demonstração", how: "Como funciona",
+    cta: "Teste grátis de {n} dias", join: "Criar a sua conta", demo: "Pedir demonstração", how: "Como funciona",
     steps: ["Crie a sua conta (2 minutos, sem cartão)", "Cole uma linha no router: hotspot, WiFi e pagamentos configurados", "Os clientes ligam-se, pagam e navegam. Recebe no mesmo dia"],
     feats: [["Pagamentos instantâneos", "Transferência, cartão e USSD. Online segundos após pagar."], ["Pagamentos no mesmo dia", "A sua parte vai automaticamente para a sua conta bancária."], ["Qualquer router MikroTik", "Uma linha configura hotspot, WiFi, velocidade e dispositivos por plano."], ["Crescimento automático", "Lembretes de expiração, renovação automática, testes grátis, indicações."], ["Veja o seu dinheiro", "Ganhos diários no WhatsApp, receita por plano, hora e router."], ["A sua marca", "O seu nome, cores e preços em cada ecrã do cliente."]],
     price: "Licença mensal simples", per: "/mês", clients: "clientes", form: "Fale connosco", name: "O seu nome", phone: "Telefone / WhatsApp", email: "E-mail", company: "Empresa (opcional)", msg: "Onde vai vender WiFi? (opcional)", send: "Enviar", sent: "Obrigado! Entraremos em contacto em breve.", trust: "Para cafés, hostels, condomínios, escolas, igrejas e escritórios.", footer: "SAFE_Links por A I Brains Ventures" },
   sw: { tag: "Biashara yako ya WiFi, kwa siku moja", h1: "Uza intaneti kwa chapa yako mwenyewe", sub: "Geuza router yoyote ya MikroTik kuwa hotspot ya WiFi ya kulipia. Wateja hulipa kwa uhamisho, kadi au USSD na kuunganishwa papo hapo; pesa huingia moja kwa moja benki kwako.",
-    cta: "Jaribu bure siku 7", demo: "Omba onyesho", how: "Inavyofanya kazi",
+    cta: "Jaribu bure siku {n}", join: "Fungua akaunti", demo: "Omba onyesho", how: "Inavyofanya kazi",
     steps: ["Fungua akaunti (dakika 2, bila kadi)", "Bandika mstari mmoja kwenye router: hotspot, WiFi na malipo vinawekwa", "Wateja wanaunganisha, wanalipa na kutumia. Unalipwa siku hiyo hiyo"],
     feats: [["Malipo ya papo hapo", "Uhamisho, kadi na USSD. Mteja yuko mtandaoni sekunde chache baada ya kulipa."], ["Malipo siku hiyo hiyo", "Sehemu yako huingia benki kwako moja kwa moja."], ["Router yoyote ya MikroTik", "Mstari mmoja huweka hotspot, WiFi, kasi na vifaa kwa kila kifurushi."], ["Kukua bila juhudi", "Vikumbusho, usasishaji wa moja kwa moja, majaribio ya bure, rufaa."], ["Ona mapato yako", "Mapato ya kila siku kwenye WhatsApp, kwa kifurushi, saa na router."], ["Chapa yako", "Jina lako, rangi na bei kwenye kila skrini ya mteja."]],
     price: "Leseni rahisi ya mwezi", per: "/mwezi", clients: "wateja", form: "Wasiliana nasi", name: "Jina lako", phone: "Simu / WhatsApp", email: "Barua pepe", company: "Biashara (hiari)", msg: "Utauza WiFi wapi? (hiari)", send: "Tuma", sent: "Asante! Tutawasiliana nawe hivi karibuni.", trust: "Kwa mikahawa, hosteli, makazi, shule, makanisa na ofisi.", footer: "SAFE_Links na A I Brains Ventures" },
@@ -57,8 +57,11 @@ const track = (ev) => { try { window.fbq && window.fbq("track", ev); window.gtag
 
 export default function PitchPage({ slug = "" }) {
   const [lang, setLang] = useState(() => { const l = (navigator.language || "en").slice(0, 2); return TX[l] ? l : "en"; });
-  const t = TX[lang];
+  const T0 = TX[lang];
   const [visit, setVisit] = useState(null);
+  const trialDays = visit?.trialDays || 0;
+  const t = { ...T0, cta: trialDays > 0 ? T0.cta.replace("{n}", trialDays) : T0.join,
+    steps: trialDays > 0 ? T0.steps : [T0.steps[0].replace(/\s*\(.*\)/, ""), ...T0.steps.slice(1)] };
   const [plans, setPlans] = useState([]);
   const [form, setForm] = useState({ name: "", phone: "", email: "", company: "", message: "" });
   const [state, setState] = useState({ busy: false, sent: false, err: null });

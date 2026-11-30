@@ -155,9 +155,9 @@ export function registerMarketingRoutes(router) {
       clean(b.screen, 20), clean(b.referrer, 300), p.inApp, clean(u.source, 60), clean(u.medium, 60), clean(u.campaign, 80), Date.now());
     return { deviceNo, openNo, newDevice: !!newDevice, country: g.country || null, city: g.city || null };
     });
-    const s = await db.prepare("SELECT meta_pixel_id, ga_measurement_id FROM integration_settings WHERE id = 'singleton'").get();
+    const s = await db.prepare("SELECT meta_pixel_id, ga_measurement_id, reseller_trial_days FROM integration_settings WHERE id = 'singleton'").get();
     const link = slug ? await db.prepare("SELECT label, channel FROM mkt_links WHERE slug = ?").get(slug) : null;
-    json(res, 200, { ...out, deviceKey: key,
+    json(res, 200, { ...out, deviceKey: key, trialDays: Number(s?.reseller_trial_days) || 0,
       metaPixelId: s?.meta_pixel_id || null, gaId: s?.ga_measurement_id || null, link });
   });
 

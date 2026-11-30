@@ -11,6 +11,7 @@ export async function resellerStanding(resellerId) {
   const r = await db.prepare("SELECT status, subscription_expiry FROM resellers WHERE id = ?").get(resellerId);
   if (!r) return { ok: false, reason: "not_found" };
   if (r.status === "suspended") return { ok: false, reason: "suspended" };
+  if (r.status === "pending") return { ok: false, reason: "pending" };
   if (r.subscription_expiry && Number(r.subscription_expiry) < Date.now()) return { ok: false, reason: "expired" };
   return { ok: true };
 }
@@ -35,7 +36,9 @@ export async function accountGate(req, res, pathname) {
       json(res, 403, {
         error: st.reason === "suspended"
           ? "Your account is suspended. Renew your license or contact support to continue."
-          : "Your license has expired. Renew it in the License tab to continue.",
+          : st.reason === "pending"
+            ? "Your account isn't active yet. Pay for a license in the License tab (or redeem a product key) to start, or wait for the platform to activate you."
+            : "Your license has expired. Renew it in the License tab to continue.",
         code: "account_" + st.reason,
       });
       return true;

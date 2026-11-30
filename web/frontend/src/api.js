@@ -104,7 +104,7 @@ export const api = {
   admin: {
     resellers: () => get("/api/admin/resellers"),
     routersLive: () => get("/api/admin/routers/live"),
-    setResellerStatus: (id, status) => put(`/api/admin/resellers/${id}/status`, { status }),
+    setResellerStatus: (id, status, days) => put(`/api/admin/resellers/${id}/status`, { status, days }),
     platformPlans: () => get("/api/admin/plans"),
     updatePlatformPlan: (id, body) => put(`/api/admin/platform-plans/${id}`, body),
     createPlatformPlan: (body) => post("/api/admin/plans", body),
