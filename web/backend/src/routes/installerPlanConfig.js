@@ -37,7 +37,7 @@ export function registerInstallerPlanConfigRoutes(router) {
 
     const now = Date.now();
     const expiry = Number(reseller.subscription_expiry) || 0;
-    const active = reseller.status === "active" && expiry > now;
+    const active = (reseller.status === "active" || reseller.status === "trial") && expiry > now;
     const licenseStatus = active ? "active" : (expiry > 0 ? "expired" : "none");
 
     const pending = await db.prepare(

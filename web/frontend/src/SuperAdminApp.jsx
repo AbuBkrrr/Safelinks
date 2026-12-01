@@ -1,6 +1,6 @@
 import { fileUrl } from "./ui.jsx";
 import React, { useMemo, useState, useEffect } from "react";
-import { Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus } from "lucide-react";
+import { Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus, Megaphone } from "lucide-react";
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
@@ -9,6 +9,7 @@ import {
   statusColor, timeAgo, formatMoney, CURRENCIES, AttachmentPicker,
 } from "./ui.jsx";
 import { api, fileToBase64 } from "./api.js";
+import MarketingTab from "./MarketingTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
 import { LANGUAGES } from "./i18n.js";
 import { dt } from "./dashboardI18n.js";
@@ -134,6 +135,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     { key: "productKeys", label: dt(dashboardLang, "tabProductKeys"), icon: KeyRound },
     { key: "support", label: dt(dashboardLang, "tabSupport"), icon: LifeBuoy },
     { key: "notifications", label: dt(dashboardLang, "tabNotifications"), icon: Bell },
+    { key: "marketing", label: "Marketing", icon: Megaphone },
     { key: "settings", label: dt(dashboardLang, "tabSettings"), icon: SettingsIcon },
   ];
 
@@ -142,9 +144,16 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const vouchersByReseller = (resellers.data || []).map((r) => ({ name: r.companyName.split(" ")[0], vouchers: r.voucherCount || 0 }));
 
   async function setResellerStatus(id, status) {
+    let days;
+    if (status === "active") {
+      const ans = window.prompt("Activate for how many days? (free, without payment)", "30");
+      if (ans === null) return;
+      days = parseInt(ans, 10);
+      if (!(days > 0)) { notify("Enter a number of days, e.g. 30"); return; }
+    }
     try {
-      await api.admin.setResellerStatus(id, status);
-      notify(`Reseller ${status === "active" ? "activated" : "suspended"}.`);
+      await api.admin.setResellerStatus(id, status, days);
+      notify(status === "active" ? `Reseller activated for ${days} days.` : "Reseller suspended.");
       resellers.refetch();
     } catch (err) { notify(err.message); }
   }
@@ -434,11 +443,10 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                         {new Date(r.subscriptionExpiry).toLocaleDateString()}
                       </td>
                       <td>
-                        {r.status === "active" ? (
-                          <Btn size="sm" variant="soft" tone={T.danger} onClick={() => setResellerStatus(r.id, "suspended")}>Suspend</Btn>
-                        ) : (
-                          <Btn size="sm" variant="soft" tone={T.success} onClick={() => setResellerStatus(r.id, "active")}>Activate</Btn>
-                        )}
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {r.status !== "active" && <Btn size="sm" variant="soft" tone={T.success} onClick={() => setResellerStatus(r.id, "active")}>Activate</Btn>}
+                          {r.status !== "suspended" && <Btn size="sm" variant="soft" tone={T.danger} onClick={() => setResellerStatus(r.id, "suspended")}>Suspend</Btn>}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1008,6 +1016,8 @@ export default function SuperAdminApp({ session, onExit, notify }) {
         </Panel>
       )}
 
+      {tab === "marketing" && <MarketingTab />}
+
       {tab === "settings" && (
         <Panel title="Contact & bank settings">
           <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 16, maxWidth: 520 }}>
@@ -1055,6 +1065,11 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                 <input style={inputStyle} type="number" min="0" step="0.01"
                   value={settings.referralBonusAmount ?? settings.referral_bonus_amount ?? 10}
                   onChange={(e) => setSettingsForm({ ...settings, referralBonusAmount: Number(e.target.value) })} />
+              </Field>
+              <Field label="Free trial for new resellers (days)" hint="0 = no free trial: new resellers stay locked until they pay for a license, redeem a product key, or you press Activate. Set e.g. 7 to let them try first.">
+                <input style={inputStyle} type="number" min="0" max="90" step="1"
+                  value={settings.resellerTrialDays ?? settings.reseller_trial_days ?? 0}
+                  onChange={(e) => setSettingsForm({ ...settings, resellerTrialDays: Number(e.target.value) })} />
               </Field>
               <div style={{ gridColumn: "1 / -1" }}>
                 <Btn onClick={saveSettings}><Save size={14} /> {dt(dashboardLang, "saveSettings")}</Btn>

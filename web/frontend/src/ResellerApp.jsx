@@ -182,8 +182,10 @@ export default function ResellerApp({ session, onExit, notify }) {
   const openCustomerTickets = (customerSupport.data || []).filter((t) => t.status === "open").length;
   const unreadNotifs = (notifications.data || []).filter((n) => !n.read).length;
   const pendingCount = (pending.data || []).filter((r) => r.status === "pending").length;
-  const licenseExpired = license.data
-    ? (Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now())
+  const accountPending = license.data?.status === "pending";
+  const accountSuspended = license.data?.status === "suspended";
+  const licenseExpired = license.data && !accountPending
+    ? (accountSuspended || (Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now()))
     : false;
   // Applies to everything the reseller charges their own end-users
   // (plans, vouchers, revenue) — NOT the platform license fee paid to
@@ -699,11 +701,20 @@ export default function ResellerApp({ session, onExit, notify }) {
 
   const content = (
     <>
+      {accountPending && (
+        <div style={{ background: `${T.primary}12`, border: `1px solid ${T.primary}55`, borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Lock size={16} color={T.primary} />
+            <div style={{ fontSize: 13, color: T.ink }}><b>Your account isn't active yet.</b> Pay for a license (or redeem a product key) to start adding routers and selling WiFi. You can look around in the meantime.</div>
+          </div>
+          <Btn size="sm" onClick={() => setTab("license")}>Activate my account</Btn>
+        </div>
+      )}
       {licenseExpired && (
         <div style={{ background: `${T.warning}15`, border: `1px solid ${T.warning}55`, borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Lock size={16} color={T.warning} />
-            <div style={{ fontSize: 13, color: T.ink }}><b>License expired.</b> Submit a renewal transfer to keep vouchers running.</div>
+            <div style={{ fontSize: 13, color: T.ink }}><b>{accountSuspended ? "Account suspended." : "License expired."}</b> Renew your license to keep vouchers running.</div>
           </div>
           <Btn size="sm" tone={T.warning} onClick={() => setTab("license")}>Go to License</Btn>
         </div>

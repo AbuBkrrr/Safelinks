@@ -657,6 +657,7 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS purpose_kind TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS extend_voucher_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS referral_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS notify_phone TEXT;
+ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS reseller_trial_days INTEGER DEFAULT 0;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_bank_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_number TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_name TEXT;

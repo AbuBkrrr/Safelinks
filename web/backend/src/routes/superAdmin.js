@@ -179,7 +179,21 @@ export function registerSuperAdminRoutes(router) {
   router.put("/api/admin/resellers/:id/status", async (req, res, { params, body }) => {
     if (!requireSuperAdmin(req, res)) return;
     if (!["active", "suspended"].includes(body.status)) return json(res, 400, { error: "status must be active or suspended" });
-    const result = await db.prepare("UPDATE resellers SET status = ? WHERE id = ?").run(body.status, params.id);
+    let result;
+    if (body.status === "active") {
+      // Activating gives a license period (default 30 days) so the account
+      // doesn't immediately lapse; never shortens time they already have.
+      const days = Math.max(1, Math.min(3650, Number(body.days) || 30));
+      const cur = await db.prepare("SELECT subscription_expiry FROM resellers WHERE id = ?").get(params.id);
+      if (!cur) return json(res, 404, { error: "Reseller not found" });
+      const expiry = Math.max(Number(cur.subscription_expiry) || 0, Date.now() + days * 86400000);
+      result = await db.prepare("UPDATE resellers SET status = 'active', subscription_expiry = ?, notified_expiry = NULL WHERE id = ?").run(expiry, params.id);
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), `reseller:${params.id}`, "success", "Your account is active",
+          `You're activated until ${new Date(expiry).toDateString()}. You can now add routers, plans and start selling.`, Date.now(), 0, "license");
+    } else {
+      result = await db.prepare("UPDATE resellers SET status = ? WHERE id = ?").run(body.status, params.id);
+    }
     if (result.changes === 0) return json(res, 404, { error: "Reseller not found" });
     json(res, 200, { ok: true });
   });
@@ -507,6 +521,11 @@ export function registerSuperAdminRoutes(router) {
   router.put("/api/admin/settings", async (req, res, { body }) => {
     if (!requireSuperAdmin(req, res)) return;
     const { contactEmail, contactWhatsapp, bankName, bankAccountName, bankAccountNumber, ussdCode, platformCurrency, dashboardLanguage, referralBonusAmount } = body;
+    if (body.resellerTrialDays !== undefined) {
+      const d = Number(body.resellerTrialDays);
+      if (!Number.isInteger(d) || d < 0 || d > 90) return json(res, 400, { error: "Free trial days must be a whole number from 0 to 90" });
+      await db.prepare("UPDATE integration_settings SET reseller_trial_days = ? WHERE id = 'singleton'").run(d);
+    }
     if (platformCurrency !== undefined && !CURRENCIES.has(platformCurrency)) {
       return json(res, 400, { error: `platformCurrency must be one of: ${[...CURRENCIES].join(", ")}` });
     }

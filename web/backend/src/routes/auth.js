@@ -118,6 +118,15 @@ async function verifyGoogleIdToken(idToken) {
   };
 }
 
+// A new reseller is locked ("pending") until they pay for a license,
+// redeem a product key or the super admin activates them, unless the
+// super admin has switched on a free trial (Settings > free trial days).
+async function startingStanding(now) {
+  const s = await db.prepare("SELECT reseller_trial_days FROM integration_settings WHERE id = 'singleton'").get();
+  const days = Math.max(0, Math.min(90, Number(s?.reseller_trial_days) || 0));
+  return days > 0 ? { status: "trial", expiry: now + days * 86400000 } : { status: "pending", expiry: now };
+}
+
 export function registerAuthRoutes(router) {
   // POST /api/auth/login — checks super_admins first, then resellers.
   router.post("/api/auth/login", async (req, res, { body }) => {
@@ -226,16 +235,21 @@ export function registerAuthRoutes(router) {
       ).get(body.referralCode.trim().toUpperCase());
     }
 
+    const start = await startingStanding(now);
     await db.prepare(`INSERT INTO resellers
       (id,email,password_hash,company_name,phone,license_key,status,subscription_plan,subscription_expiry,ssid,portal_title,color,security_question,security_answer_hash,referral_code,referred_by,email_verified,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(
         resellerId, email, hashPassword(password), companyName, phoneDigits,
-        licenseKey, "pending", "basic", now + 7 * 24 * 60 * 60 * 1000,
+        licenseKey, start.status, "basic", start.expiry,
         `${ssidBase}-WiFi`, `Welcome to ${companyName}`, color,
         securityQuestion.trim(), hashAnswer(securityAnswer),
         referralCode, referrer?.id || null, false, now
       );
+    if (body.mkt && typeof body.mkt === "object") {
+      const ms = String(body.mkt.slug || "").slice(0, 64), md = String(body.mkt.deviceKey || "").slice(0, 80);
+      await db.prepare("UPDATE resellers SET mkt_slug = ?, mkt_device_key = ? WHERE id = ?").run(ms, md || null, resellerId);
+    }
 
     if (referrer) {
       const bonusRow = await db.prepare(
@@ -295,7 +309,7 @@ export function registerAuthRoutes(router) {
       token, role: "reseller",
       user: {
         id: resellerId, email, companyName, phone: phoneDigits,
-        status: "pending", referralCode, emailVerified: false,
+        status: start.status, referralCode, emailVerified: false,
       },
       emailVerificationSent: true,
     });
@@ -439,12 +453,13 @@ export function registerAuthRoutes(router) {
       // they set one through the password-reset flow.
       const placeholderHash = hashPassword(randomBytes(32).toString("hex"));
 
+      const start = await startingStanding(now);
       await db.prepare(`INSERT INTO resellers
         (id,email,password_hash,company_name,license_key,status,subscription_plan,subscription_expiry,ssid,portal_title,color,security_question,security_answer_hash,referral_code,google_id,email_verified,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           resellerId, info.email, placeholderHash, companyName,
-          licenseKey, "pending", "basic", now,
+          licenseKey, start.status, "basic", start.expiry,
           `${ssidBase}-WiFi`, `Welcome to ${companyName}`, color,
           "What city were you born in?", hashAnswer(randomBytes(8).toString("hex")),
           referralCode, info.googleId, true, now
