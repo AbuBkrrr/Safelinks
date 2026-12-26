@@ -30,7 +30,19 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-export const pool = new Pool({ connectionString: DATABASE_URL });
+// Hosted databases (Supabase, Neon, ...) need an encrypted connection:
+// set DATABASE_SSL=require. Their certificates aren't in Node's default
+// list, so the certificate chain isn't checked; the link is still encrypted.
+const sslWanted = /^(1|true|require|no-verify)$/i.test(process.env.DATABASE_SSL || "");
+const dbUrl = sslWanted ? DATABASE_URL.replace(/([?&])sslmode=[^&]*&?/, "$1").replace(/[?&]$/, "") : DATABASE_URL;
+export const pool = new Pool({
+  connectionString: dbUrl,
+  ssl: sslWanted ? { rejectUnauthorized: false } : undefined,
+  max: Number(process.env.DATABASE_POOL_MAX) || 10,
+  connectionTimeoutMillis: 15000,
+  keepAlive: true,
+});
+pool.on("error", (err) => console.error("Database connection error:", err.message));
 
 function toPgSql(sql) {
   let i = 0;

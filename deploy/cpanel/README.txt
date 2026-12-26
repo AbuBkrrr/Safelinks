@@ -1,42 +1,44 @@
-SAFE_Links on cPanel
-====================
+SAFE_Links on shared hosting (cPanel / similar) with an outside database
+========================================================================
 
 This folder is the whole app: the website (public/), the backend (src/),
-the startup file (app.cjs) and setup.sh.
+the startup file (app.cjs) and setup.sh. The database is PostgreSQL, either
+outside (Supabase / Neon) or on the hosting if it offers PostgreSQL.
 
-0. If safelinks.name.ng isn't in this cPanel account yet, add it under
-   Domains (as an addon domain). Don't change DNS until step 7.
+1. Test that the hosting may reach an outside database (Terminal):
+     for p in 5432 6543; do timeout 6 bash -c "</dev/tcp/aws-0-eu-west-2.pooler.supabase.com/$p" 2>/dev/null && echo "port $p OPEN" || echo "port $p BLOCKED"; done
+   Port 5432 must be OPEN.
 
-1. PostgreSQL Databases: create a database (e.g. safelinks), a user with a
-   strong password, and add the user to the database with ALL PRIVILEGES.
+2. Supabase: New project (region closest to your users, e.g. London).
+   Use a database password of letters and numbers only. Then Connect >
+   "Session pooler" and copy the connection string; put your password in
+   place of [YOUR-PASSWORD].
 
-2. File Manager: upload safelinks-cpanel.zip to your home folder and Extract.
-   You get a folder named safelinks-cpanel. Upload safelinks-export.tar.gz
-   (from the VPS) into that folder too.
+3. Fill it from the VPS (SSH into the VPS):
+     URL='paste-the-session-pooler-string-here'
+     docker exec safelinks_db sh -c 'pg_dump --no-owner --no-acl -U "$POSTGRES_USER" "$POSTGRES_DB"' | docker exec -i safelinks_db psql "$URL?sslmode=require" -q 2>&1 | grep -c ERROR
+   It prints the number of errors (0 is ideal).
 
-3. Setup Node.js App > Create Application:
-     Node.js version:        the newest offered (18 or higher)
-     Application mode:       Production
-     Application root:       safelinks-cpanel
-     Application URL:        safelinks.name.ng   (leave the path empty)
-     Application startup file: app.cjs
-   Press Create. Copy the "Enter to the virtual environment" command at the top.
+4. File Manager: upload safelinks-cpanel.zip to your home folder and Extract,
+   giving /home/<you>/safelinks-cpanel. Put the safelinks-export folder (from
+   the VPS export) inside it to reuse your keys and super admin login.
 
-4. Terminal: paste that command, then run:
-     bash setup.sh
-   It asks for the database details, writes .env, and restores your data.
+5. Setup Node.js App > Create Application:
+     Node.js version: newest offered (18+)   Mode: Production
+     Application root: safelinks-cpanel       Startup file: app.cjs
+     Application URL: your domain (leave the path empty)
+   Press Create, then Run NPM Install.
 
-5. Back in Setup Node.js App: Run NPM Install, then Restart.
-   Check it before moving DNS (in Terminal):
-     curl -sk --resolve safelinks.name.ng:443:127.0.0.1 https://safelinks.name.ng/health
-   It should print {"ok":true,...}.
+6. Terminal: paste the "Enter to the virtual environment" command shown at
+   the top of the Node.js app page, then:   bash setup.sh
+   Paste the Supabase connection string when asked. Then press Restart.
+   Check: https://<your domain>/health  should say {"ok":true,...}
 
-6. Cron Jobs (keeps background jobs running): every 5 minutes,
-     curl -s https://safelinks.name.ng/health > /dev/null
+7. Cron Jobs, every 5 minutes (keeps background jobs running):
+     curl -s https://<your domain>/health > /dev/null
 
-7. Do a fresh export on the VPS and run setup.sh again just before switching,
-   so no sales made in between are lost (it won't overwrite a filled database:
-   empty it first). DNS: point safelinks.name.ng (and www) at the cPanel server's IP. Then turn
-   on SSL in cPanel > SSL/TLS Status (AutoSSL).
+8. Switch: just before, run step 3 again on an emptied database so no sales
+   are lost. Point the domain's DNS at the hosting, turn on SSL, and delete
+   the safelinks-export folder/file from the hosting.
 
 Settings live in .env in this folder. After editing it, press Restart.

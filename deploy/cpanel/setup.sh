@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Run in cPanel > Terminal, inside the SAFE_Links app folder:
-#   bash setup.sh
-# Writes .env for cPanel, and, if safelinks-export.tar.gz (from the VPS) is
-# in this folder, restores your database and uploaded files from it.
+# Run in the hosting panel's Terminal, inside the SAFE_Links app folder,
+# AFTER "Run NPM Install":   bash setup.sh
+# Writes .env. Works with an outside PostgreSQL database (Supabase, Neon:
+# paste its connection string) or a PostgreSQL database on the same hosting.
+# If the VPS export (safelinks-export.tar.gz or the safelinks-export folder)
+# is next to this file, its settings (keys, super admin) are reused, and a
+# database on this hosting is restored from it. (An outside database is
+# filled straight from the VPS instead; see README.txt.)
 set -uo pipefail
 cd "$(dirname "$0")"
 DOMAIN_DEFAULT="safelinks.name.ng"
@@ -10,33 +14,51 @@ DOMAIN_DEFAULT="safelinks.name.ng"
 ask() { local p="$1" d="${2:-}" v; read -r -p "$p${d:+ [$d]}: " v; echo "${v:-$d}"; }
 asks() { local p="$1" v; read -r -s -p "$p: " v; echo >&2; echo "$v"; }
 
-echo "SAFE_Links cPanel setup"
-echo "First create the database in cPanel > PostgreSQL Databases: a database, a user"
-echo "with a password, and add the user to the database (All Privileges)."
+command -v node >/dev/null || { echo "node isn't available. First paste the 'Enter to the virtual environment' command from Setup Node.js App."; exit 1; }
+[ -d node_modules/pg ] || { echo "Press 'Run NPM Install' in Setup Node.js App first, then run this again."; exit 1; }
+
+# Connects with node (no psql needed). Prints "<version> <tables> <resellers>".
+dbcheck() {
+  node -e '
+    const { Client } = require("pg");
+    const url = process.argv[1], ssl = process.argv[2] === "1";
+    const c = new Client({ connectionString: ssl ? url.replace(/([?&])sslmode=[^&]*&?/, "$1").replace(/[?&]$/, "") : url, ssl: ssl ? { rejectUnauthorized: false } : undefined, connectionTimeoutMillis: 15000 });
+    (async () => {
+      await c.connect();
+      const v = (await c.query("show server_version_num")).rows[0].server_version_num;
+      const t = (await c.query("select count(*)::int n from information_schema.tables where table_schema = $1", ["public"])).rows[0].n;
+      let r = 0; try { r = (await c.query("select count(*)::int n from resellers")).rows[0].n; } catch (_) {}
+      console.log(v, t, r); await c.end();
+    })().catch((e) => { console.error("ERROR: " + e.message); process.exit(1); });
+  ' "$1" "$2"
+}
+
+echo "SAFE_Links setup"
 echo
-DB_NAME=$(ask "Database name (with the cPanel prefix, e.g. myuser_safelinks)")
-DB_USER=$(ask "Database user (e.g. myuser_slapp)")
-DB_PASS=$(asks "Database user's password")
-DB_HOST=$(ask "Database host" "localhost")
+DB_URL=$(ask "Outside database connection string (Supabase/Neon), or Enter for a database on this hosting")
+SSL=0
+if [ -n "$DB_URL" ]; then
+  SSL=1
+  case "$DB_URL" in *"[YOUR-PASSWORD]"*) echo "Replace [YOUR-PASSWORD] in the connection string with your database password."; exit 1;; esac
+else
+  DB_NAME=$(ask "Database name (with the prefix, e.g. myuser_safelinks)")
+  DB_USER=$(ask "Database user")
+  DB_PASS=$(asks "Database user's password")
+  DB_HOST=$(ask "Database host" "localhost")
+  ENC_PASS=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$DB_PASS")
+  DB_URL="postgresql://$DB_USER:$ENC_PASS@$DB_HOST:5432/$DB_NAME"
+fi
+echo "== Testing the database connection"
+INFO=$(dbcheck "$DB_URL" "$SSL") || { echo "Can't connect. Check the connection string / password, and that this hosting allows outgoing database connections."; exit 1; }
+read -r VER TABLES RESELLERS <<<"$INFO"
+echo "   Connected: PostgreSQL $((VER / 10000)), $TABLES tables, $RESELLERS resellers."
+[ "$VER" -lt 120000 ] && echo "WARNING: PostgreSQL older than 12."
+
 DOMAIN=$(ask "Site address (no https://)" "$DOMAIN_DEFAULT")
 
-ENC_PASS=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$DB_PASS")
-DB_URL="postgresql://$DB_USER:$ENC_PASS@$DB_HOST:5432/$DB_NAME"
-export PGPASSWORD="$DB_PASS"
-if ! psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -tAc "select 1" >/dev/null 2>&1; then
-  echo "Can't connect to the database. Check the name, user and password, and that the user was added to the database."
-  exit 1
-fi
-VER=$(psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -tAc "show server_version_num")
-echo "Connected (PostgreSQL $((VER / 10000)))."
-[ "$VER" -lt 120000 ] && echo "WARNING: PostgreSQL older than 12. Ask your host for PostgreSQL 12 or newer if the restore shows errors."
-
-# Settings from the VPS, if provided
-if [ -f safelinks-export.tar.gz ]; then
-  echo "== Unpacking the VPS export"
-  tar -xzf safelinks-export.tar.gz
-fi
+[ -f safelinks-export.tar.gz ] && [ ! -d safelinks-export ] && tar -xzf safelinks-export.tar.gz
 OLD=safelinks-export/vps.env
+[ -f "$OLD" ] && echo "== Reusing settings from the VPS export"
 get() { [ -f "$OLD" ] && grep -E "^$1=" "$OLD" | head -1 | cut -d= -f2- ; }
 val() { local v; v=$(get "$1"); echo "${v:-$2}"; }
 
@@ -51,6 +73,7 @@ umask 077
 cat > .env <<EOF
 NODE_ENV=production
 DATABASE_URL=$DB_URL
+DATABASE_SSL=$([ "$SSL" = 1 ] && echo require || echo off)
 JWT_SECRET=$JWT
 SUPER_ADMIN_EMAIL=$SA_EMAIL
 SUPER_ADMIN_PASSWORD=$SA_PASS
@@ -74,23 +97,21 @@ BUSINESS_TZ_OFFSET=$(val BUSINESS_TZ_OFFSET 1)
 EOF
 echo "== Wrote .env"
 
-if [ -f safelinks-export/database.sql ]; then
-  HAS=$(psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -tAc "select count(*) from information_schema.tables where table_schema='public'")
-  if [ "$HAS" != "0" ]; then
-    echo "The database already has $HAS tables, so I'm NOT restoring over it."
-    echo "To restore anyway, empty it first (cPanel > phpPgAdmin, or drop and recreate the database), then run this again."
+# Restore into a database on this hosting (needs psql). Outside databases
+# are filled from the VPS instead.
+if [ "$SSL" = 0 ] && [ -f safelinks-export/database.sql ] && [ "$TABLES" = "0" ]; then
+  if command -v psql >/dev/null; then
+    echo "== Restoring the database"
+    PGPASSWORD="$DB_PASS" psql -q -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -f safelinks-export/database.sql 2> restore-errors.log >/dev/null
+    echo "   Errors: $(grep -c ERROR restore-errors.log || true) (see restore-errors.log)"
   else
-    echo "== Restoring the database (a few warnings about settings are normal)"
-    psql -q -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -f safelinks-export/database.sql 2> restore-errors.log >/dev/null
-    N=$(psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -tAc "select count(*) from resellers" 2>/dev/null || echo "?")
-    E=$(grep -c "ERROR" restore-errors.log || true)
-    echo "   Restored: $N resellers. Errors: $E (details in restore-errors.log)"
+    echo "psql isn't installed here, so the database wasn't restored."
   fi
 fi
-if [ -d safelinks-export/uploads ]; then
+if [ -d safelinks-export/uploads ] && [ -n "$(ls -A safelinks-export/uploads 2>/dev/null)" ]; then
   mkdir -p uploads && cp -rn safelinks-export/uploads/. uploads/ 2>/dev/null && echo "== Copied $(find uploads -type f | wc -l) uploaded files"
 fi
 rm -rf safelinks-export
 echo
-echo "Next: in cPanel > Setup Node.js App, press 'Run NPM Install', then 'Restart'."
-echo "Keep safelinks-export.tar.gz private, and delete it once the site works."
+echo "Done. In Setup Node.js App press Restart, then open https://$DOMAIN/health"
+echo "Delete safelinks-export.tar.gz from this hosting once the site works (it holds your keys)."
