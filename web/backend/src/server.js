@@ -1,6 +1,8 @@
 import http from "node:http";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { migrate, seed, pool } from "./db.js";
 import { startScheduler } from "./jobs.js";
@@ -58,6 +60,42 @@ function isLicenseExempt(pathname) {
 // against path traversal by resolving against UPLOADS_DIR and
 // rejecting anything that escapes it (a filename like "../../etc/passwd"
 // would resolve outside the directory and get rejected below).
+// Optional: serve the built website from this same process (single-app
+// hosting such as cPanel "Setup Node.js App"). On the VPS nginx does this
+// instead. Set FRONTEND_DIR, or put the built site in <app>/public.
+const FRONTEND_DIR = (() => {
+  const d = process.env.FRONTEND_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
+  return existsSync(path.join(d, "index.html")) ? path.resolve(d) : null;
+})();
+const FRONTEND_TYPES = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+  ".webp": "image/webp", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8", ".map": "application/json", ".wasm": "application/wasm", ".mp3": "audio/mpeg",
+};
+async function serveFrontend(req, res, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { rel = "/"; }
+  let file = path.join(FRONTEND_DIR, rel);
+  if (file !== FRONTEND_DIR && !file.startsWith(FRONTEND_DIR + path.sep)) file = path.join(FRONTEND_DIR, "index.html");
+  let info = await stat(file).catch(() => null);
+  if (info && info.isDirectory()) { file = path.join(file, "index.html"); info = await stat(file).catch(() => null); }
+  if (!info || !info.isFile()) {
+    // A missing asset is a real 404; any other path is a page of the app.
+    if (path.extname(rel) && rel !== "/") { res.writeHead(404, { "Content-Type": "text/plain" }); return res.end("Not found"); }
+    file = path.join(FRONTEND_DIR, "index.html"); info = await stat(file);
+  }
+  const ext = path.extname(file).toLowerCase();
+  res.writeHead(200, {
+    "Content-Type": FRONTEND_TYPES[ext] || "application/octet-stream",
+    "Content-Length": info.size,
+    "Cache-Control": rel.startsWith("/assets/") ? "public, max-age=31536000, immutable" : ext === ".html" ? "no-cache" : "public, max-age=3600",
+  });
+  if (req.method === "HEAD") return res.end();
+  createReadStream(file).pipe(res);
+}
+
 async function serveUpload(req, res, pathname) {
   const requested = decodeURIComponent(pathname.replace(/^\/uploads\//, ""));
   const resolved = path.join(UPLOADS_DIR, requested);
@@ -156,6 +194,11 @@ registerRadiusRoutes(router);
     });
     const pathname = new URL(req.url, "http://localhost").pathname;
 
+    // The website itself, when this process also hosts it (cPanel).
+    if (FRONTEND_DIR && (req.method === "GET" || req.method === "HEAD") && !/^\/(api|uploads|downloads|health)(\/|$)/.test(pathname)) {
+      return serveFrontend(req, res, pathname).catch(() => { if (!res.headersSent) json(res, 500, { error: "Internal server error" }); });
+    }
+
     // Static uploads bypass both the JSON router and the licence check.
     if (req.method === "GET" && pathname.startsWith("/uploads/")) {
       return serveUpload(req, res, pathname);
@@ -212,6 +255,7 @@ registerRadiusRoutes(router);
   });
 
   server.listen(PORT, () => {
+    if (FRONTEND_DIR) console.log(`Serving the website from ${FRONTEND_DIR}`);
     const enforce =
       String(process.env.SAFELINKS_LICENSE_ENFORCE || "false").toLowerCase() === "true";
     console.log(`SAFE_Links backend listening on http://localhost:${PORT}`);
