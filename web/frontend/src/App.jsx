@@ -15,6 +15,7 @@ import StandaloneInstaller from "./StandaloneInstaller.jsx";
 import VerifyEmail from "./VerifyEmail.jsx";
 import PaymentCallback from "./PaymentCallback.jsx";
 import PitchPage from "./PitchPage.jsx";
+import LandingPage from "./LandingPage.jsx";
 import DownloadPrompt from "./components/DownloadPrompt";
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
@@ -58,70 +59,8 @@ function parseRoute() {
   return { name: "landing" };
 }
 
-function Landing({ onCreateAccount, onLogin, onPickSuperAdmin }) {
-  const lang = detectBrowserLang();
-  const voiceCommands = [
-    { match: dtMatch(lang, "voiceMatchCreateAccount"), label: dt(lang, "voiceOpeningAccount"), run: () => { onCreateAccount(); return dt(lang, "voiceOpeningAccount"); } },
-    { match: dtMatch(lang, "voiceMatchLogin"), label: dt(lang, "voiceOpeningLogin"), run: () => { onLogin(); return dt(lang, "voiceOpeningLogin"); } },
-    { match: dtMatch(lang, "voiceMatchSuperAdmin"), label: dt(lang, "voiceOpeningSuperAdmin"), run: () => { onPickSuperAdmin(); return dt(lang, "voiceOpeningSuperAdmin"); } },
-    { match: dtMatch(lang, "voiceMatchHelp"), label: dt(lang, "voiceHelpLabel"), run: () => dt(lang, "voiceLandingHelp") },
-  ];
-  return (
-    <div style={{ minHeight: "100vh", background: T.bg, fontFamily: "'Segoe UI', system-ui, sans-serif", display: "flex", flexDirection: "column" }}>
-      {/* Download Prompt - NOT fixed, part of normal flow */}
-      <DownloadPrompt />
-      
-      {/* Main landing content */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", position: "relative", padding: "40px 20px", overflow: "auto" }}>
-      <div onClick={onPickSuperAdmin} title="Super Admin login" style={{ position: "absolute", top: 16, right: 16, display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 600, color: T.sub, cursor: "pointer", padding: "6px 10px", borderRadius: 20, border: `1px solid ${T.border}`, background: T.card }}>
-        <Shield size={12} /> Super Admin
-      </div>
-      <div style={{ width: 44, height: 44, borderRadius: 12, background: `linear-gradient(135deg, ${T.primary}, ${T.secondary})`, display: "flex", alignItems: "center", justifyContent: "center", marginTop: 18, marginBottom: 14 }}>
-        <Radio size={24} color="#fff" />
-      </div>
-      <div style={{ fontSize: 26, fontWeight: 700, color: T.ink, marginBottom: 2 }}>Welcome to SAFE_Links</div>
-      <div style={{ fontSize: 12, fontWeight: 600, color: T.sub, marginBottom: 10, letterSpacing: 0.2 }}>A product of A I Brains Ventures</div>
-      <div style={{ fontSize: 14, color: T.sub, marginBottom: 30, textAlign: "center", maxWidth: 440 }}>
-        Run your own branded internet business — vouchers, routers, and a payment portal your customers see under your name. Create an account or log in to get started.
-      </div>
-      <div style={{ width: "100%", maxWidth: 340, background: T.card, border: `1px solid ${T.border}`, borderRadius: 16, padding: 24, boxShadow: "0 1px 2px rgba(20,20,43,0.04)" }}>
-        <Btn onClick={onCreateAccount} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 14 }}>
-          <UserPlus size={15} /> Create an account
-        </Btn>
-        <div style={{ height: 10 }} />
-        <Btn variant="outline" onClick={onLogin} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 14 }}>
-          <LogIn size={15} /> Log in
-        </Btn>
-      </div>
-      <div style={{ marginTop: 30, width: "100%", maxWidth: 400, display: "flex", flexDirection: "column", gap: 12, fontSize: 12, color: T.sub }}>
-        {/* End-users Portal Info */}
-        <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: 14, display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer", transition: "all 0.2s" }} onClick={() => window.open(window.location.origin + '/portal/r_demo', '_blank')} onMouseEnter={(e) => e.currentTarget.style.background = T.border} onMouseLeave={(e) => e.currentTarget.style.background = T.card}>
-          <Wifi size={16} style={{ flexShrink: 0, marginTop: 2, color: T.primary }} />
-          <div style={{ lineHeight: 1.5, flex: 1 }}>
-            <div style={{ fontWeight: 600, color: T.ink, marginBottom: 4 }}>End-users Portal</div>
-            <div style={{ fontSize: 11.5 }}>Resell your internet through your Captive Portal after connecting via WiFi. Sign up or log in to get started. <span style={{ fontWeight: 600, color: T.primary, cursor: "pointer", textDecoration: "underline" }}>View demo portal.</span></div>
-          </div>
-        </div>
-        
-        {/* Router Setup Info */}
-        <div style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 12, padding: 14, display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer", transition: "all 0.2s" }} onClick={() => window.location.href = '/install'} onMouseEnter={(e) => e.currentTarget.style.background = T.border} onMouseLeave={(e) => e.currentTarget.style.background = T.card}>
-          <Smartphone size={16} style={{ flexShrink: 0, marginTop: 2, color: T.primary }} />
-          <div style={{ lineHeight: 1.5, flex: 1 }}>
-            <div style={{ fontWeight: 600, color: T.ink, marginBottom: 4 }}>Router Setup</div>
-            <div style={{ fontSize: 11.5 }}>Installing a router? Click the Download button to continue the app. Scan your network, and auto-configure your router—no manual SSH needed. <span style={{ fontWeight: 600, color: T.primary, cursor: "pointer", textDecoration: "underline" }}>Get started.</span></div>
-          </div>
-        </div>
-        
-        {/* Footer Contact */}
-        <div style={{ textAlign: "center", paddingTop: 8, borderTop: `1px solid ${T.border}`, marginTop: 4 }}>
-          <div style={{ fontSize: 11.5, color: T.sub }}>A I Brains Ventures</div>
-          <div style={{ fontSize: 11, color: T.sub, marginTop: 4 }}>📞 +234 803 254 0215</div>
-          <div style={{ fontSize: 11, color: T.sub, marginTop: 2 }}>✉️ aibrainsventures@gmail.com</div>
-        </div>
-      </div>
-      </div>
-    </div>
-  );
+function Landing(props) {
+  return <LandingPage {...props} />;
 }
 
 function AgentLoginAuto() {

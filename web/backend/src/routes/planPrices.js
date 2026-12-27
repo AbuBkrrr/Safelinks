@@ -138,7 +138,7 @@ export function registerPublicPlansRoutes(router) {
     const platformCurrency = settings?.platform_currency || "USD";
 
     const plans = await db.prepare(
-      "SELECT id, name, price, max_clients, max_devices_per_client, description FROM platform_plans"
+      "SELECT id, name, price, max_clients, max_devices_per_client, description, billing_type, fee_pct FROM platform_plans"
     ).all();
 
     const out = [];
@@ -173,6 +173,8 @@ export function registerPublicPlansRoutes(router) {
         max_clients: p.max_clients,
         max_devices_per_client: p.max_devices_per_client,
         description: p.description,
+        billing_type: p.billing_type || "fixed",
+        fee_pct: Number(p.fee_pct) || 0,
       });
     }
 
