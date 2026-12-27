@@ -187,6 +187,9 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       maxVouchers: p.maxVouchers ?? p.max_vouchers ?? 200,
       bandwidthCapMbps: p.bandwidthCapMbps ?? p.bandwidth_cap_mbps ?? 50,
       features: { ...(p.features || {}) },
+      billingType: p.billing_type || "fixed",
+      feePct: p.fee_pct ?? 5,
+      description: p.description || "",
       prices: [],
       availableCurrencies: [],
       activeCurrency: null,
@@ -250,7 +253,13 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       maxVouchers: Number(p.maxVouchers) || 200,
       bandwidthCapMbps: Number(p.bandwidthCapMbps) || 50,
       features: p.features || {},
+      billingType: p.billingType || "fixed",
+      feePct: Number(p.feePct) || 0,
     };
+    if (tierFields.billingType === "percent" && !(tierFields.feePct > 0 && tierFields.feePct <= 50)) {
+      notify("Enter SafeLinks' share as a percentage between 0.5 and 50.");
+      return;
+    }
     if (p.isNew) {
       await api.admin.createPlatformPlan({ ...tierFields, id: p.id });
     } else if (api.admin.updatePlatformPlanById) {
@@ -260,7 +269,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     }
 
     // Save the active currency price (only if the user changed it)
-    if (p.activeCurrency && p.currencyPrice !== undefined && p.currencyPrice !== "") {
+    if (tierFields.billingType !== "percent" && p.activeCurrency && p.currencyPrice !== undefined && p.currencyPrice !== "") {
       const enabledVal = p.currencyEnabled !== undefined
         ? p.currencyEnabled
         : (p.prices?.find((x) => x.currency === p.activeCurrency)?.enabled ?? true);
@@ -510,8 +519,36 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                             <input style={inputStyle} value={planEdits.name}
                               onChange={(e) => setPlanEdits({ ...planEdits, name: e.target.value })} />
                           </Field>
+                          <Field label="Short description (resellers see this)">
+                            <input style={inputStyle} value={planEdits.description || ""}
+                              onChange={(e) => setPlanEdits({ ...planEdits, description: e.target.value })} />
+                          </Field>
 
-                          {planEdits.pricesLoading ? (
+                          <div style={{ fontSize: 12, fontWeight: 600, color: T.sub, marginTop: 4 }}>How resellers pay</div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            {[["fixed", "Fixed monthly fee"], ["percent", "% of each sale (pay as you go)"]].map(([v, label]) => (
+                              <button key={v} type="button" onClick={() => setPlanEdits({ ...planEdits, billingType: v })}
+                                style={{ padding: "6px 12px", borderRadius: 20, fontSize: 12.5, cursor: "pointer",
+                                  border: (planEdits.billingType || "fixed") === v ? `2px solid ${T.primary}` : `1px solid ${T.border}`,
+                                  background: (planEdits.billingType || "fixed") === v ? `${T.primary}18` : "#fff", fontWeight: (planEdits.billingType || "fixed") === v ? 600 : 400 }}>
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          {planEdits.billingType === "percent" && (
+                            <div style={{ padding: 10, background: "#f8fafc", borderRadius: 8 }}>
+                              <Field label="SafeLinks' share of each sale (%)">
+                                <input style={inputStyle} type="number" min="0.5" max="50" step="0.5" value={planEdits.feePct}
+                                  onChange={(e) => setPlanEdits({ ...planEdits, feePct: e.target.value })} />
+                              </Field>
+                              <div style={{ fontSize: 11.5, color: T.sub, marginTop: 6, lineHeight: 1.5 }}>
+                                No monthly fee. Example: a ₦100 sale gives SafeLinks ₦{(100 * (Number(planEdits.feePct) || 0) / 100).toLocaleString()}.
+                                Online payments are split automatically by Paystack; cash sales (printed vouchers, scratch cards) are billed to the reseller.
+                              </div>
+                            </div>
+                          )}
+
+                          {planEdits.billingType === "percent" ? null : planEdits.pricesLoading ? (
                             <div style={{ fontSize: 12, color: T.sub }}>Loading prices…</div>
                           ) : planEdits.pricesError ? (
                             <div style={{ fontSize: 12, color: T.danger }}>{planEdits.pricesError}</div>
@@ -647,11 +684,17 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                           <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
                           <div style={{ fontSize: 12, color: T.sub, marginBottom: 8 }}>{p.description}</div>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            {p.billing_type === "percent" ? (
+                              <div style={{ fontSize: 20, fontWeight: 700, color: T.secondary }}>
+                                {Number(p.fee_pct)}%<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}> of each sale · no monthly fee</span>
+                              </div>
+                            ) : (
                             <div style={{ fontSize: 20, fontWeight: 700, color: T.secondary }}>
                               {displayPrice == null ? <span style={{ fontSize: 13, color: T.danger }}>No price set — click Edit plan</span> : formatMoney(displayPrice, displayCur)}
                               <span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span>
                               {isFallback && <span style={{ fontSize: 10, color: T.sub, marginLeft: 6 }}>(fallback to {displayCur})</span>}
                             </div>
+                            )}
                             <Btn size="sm" variant="outline" onClick={() => openPlanEditor(p)}>Edit plan</Btn>
                           </div>
                           <div style={{ fontSize: 11.5, color: T.sub, marginTop: 8 }}>
@@ -774,7 +817,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
               <div key={p.id} style={{ padding: "13px 4px", borderBottom: `1px solid ${T.border}` }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.company_name} <span style={{ fontWeight: 400, color: T.sub }}>— {p.plan_name}</span></div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.company_name} <span style={{ fontWeight: 400, color: T.sub }}>— {p.kind === "fees" ? "pay-as-you-go fees" : p.plan_name}</span></div>
                     <div style={{ fontSize: 12, color: T.sub, marginTop: 2 }}>
                       {formatMoney(p.amount, platformCurrency)} via {p.method} · ref: <span style={{ fontFamily: "monospace" }}>{p.reference}</span> · {timeAgo(p.time)}
                       {p.receipt_url && (

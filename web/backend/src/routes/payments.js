@@ -16,6 +16,7 @@ import { enqueueCommandForReseller } from "./router.js";
 import { planDurationMs } from "../planDuration.js";
 import { upsertCustomer, issueVoucher, extendVoucher, walletCredit, afterPaidPurchase } from "../growth.js";
 import { sendMessage, naira } from "../notify.js";
+import { recordFee } from "../fees.js";
 
 // Helper: generate a short unique reference for a payment intent.
 function makeReference(prefix = "SL") {
@@ -27,6 +28,11 @@ function makeReference(prefix = "SL") {
 export async function fulfillVoucherPayment(paymentRow, verified) {
   const now = Date.now();
   const resellerId = paymentRow.reseller_id || paymentRow.user_id;
+  // Pay-as-you-go: SafeLinks' share was taken by the Paystack split (or the
+  // whole payment landed in the SafeLinks account), so it is already collected.
+  if (resellerId && paymentRow.reference) {
+    await recordFee(resellerId, { source: "online", ref: paymentRow.reference, saleAmount: paymentRow.amount, currency: paymentRow.currency || "NGN", collected: true });
+  }
   const pending = await db.prepare(
     "SELECT * FROM pending_activations WHERE reseller_id = ? AND reference = ? LIMIT 1"
   ).get(resellerId, paymentRow.reference);

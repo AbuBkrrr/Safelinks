@@ -1,3 +1,4 @@
+import { resellerFeePct, feeOf, recordFee } from "../fees.js";
 import { db, id } from "../db.js";
 import { json } from "../http.js";
 import { rateLimitByIp } from "../rateLimit.js";
@@ -210,7 +211,11 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       const plan = voucher.plan_id ? await db.prepare("SELECT * FROM plans WHERE id = ?").get(voucher.plan_id) : null;
       const exp = Date.now() + planDurationMs(plan);
       const claim = await db.prepare("UPDATE vouchers SET status='active', expires_at=?, redeemed_at=? WHERE id=? AND status='unused'").run(exp, Date.now(), voucher.id);
-      if (claim.changes === 1) { voucher.status = "active"; voucher.expires_at = exp; }
+      if (claim.changes === 1) {
+        voucher.status = "active"; voucher.expires_at = exp;
+        // Scratch card sold for cash: SafeLinks' share (pay-as-you-go) is owed.
+        await recordFee(resellerId, { source: "card", ref: voucher.id, saleAmount: plan?.price, collected: false });
+      }
     }
     if (voucher.status !== 'active') return json(res, 400, { error: "This voucher is currently " + voucher.status + "." });
     if (Number(voucher.expires_at) < Date.now()) return json(res, 400, { error: "This voucher has expired. Please contact the reseller." });
@@ -334,6 +339,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       const t = await paystack.chargeBankTransfer({
         amountMajor: ck.amount, email: ck.email, reference: ck.reference,
         subaccount: rrow.paystack_subaccount || undefined,
+        platformFee: feeOf(ck.amount, await resellerFeePct(resellerId)),
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
       });
       return json(res, 200, { ok: true, reference: ck.reference, pendingActivationId: ck.pendingId, amount: ck.amount, currency: "NGN", quote: ck.quote, ...t });
@@ -392,6 +398,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
         amountMajor: ck.amount, currency: rrow.currency || "NGN", email: ck.email, reference: ck.reference,
         callbackUrl: portalReturnUrl(body?.returnUrl, resellerId),
         subaccount: provider === "paystack" ? rrow.paystack_subaccount || undefined : undefined,
+        platformFee: feeOf(ck.amount, await resellerFeePct(resellerId)),
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
       });
       return json(res, 200, { ok: true, checkoutUrl: init.authorizationUrl, reference: ck.reference, pendingActivationId: ck.pendingId });

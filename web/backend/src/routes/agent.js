@@ -4,6 +4,7 @@ import { hashPassword, verifyPassword } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
 import { sweepVoucherExpiry } from "../jobs.js";
 import { queueVoucherOnRouters, commandLine } from "../routerCommands.js";
+import { recordFee } from "../fees.js";
 import { planDurationMs } from "../planDuration.js";
 
 // ─── Numeric coercion for RouterOS values ──────────────────────
@@ -403,6 +404,8 @@ export function registerAgentRoutes(router) {
       if (fresh) {
         await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
           .run(now, now + planDurationMs(fresh), s.username, rt.reseller_id);
+        // Sold for cash: SafeLinks' share (pay-as-you-go plans) is owed.
+        await recordFee(rt.reseller_id, { source: "voucher", ref: fresh.id, saleAmount: fresh.price, collected: false });
       }
     }
     return ok(res, ["report accepted", "metrics=" + (metrics ? "yes" : "no"), "sessions=" + (Array.isArray(sessions) ? sessions.length : 0)]);

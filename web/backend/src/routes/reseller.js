@@ -766,6 +766,54 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     json(res, 202, { ok: true, status: "pending", requestId: reqId });
   });
 
+  // --- Pay-as-you-go platform plans -------------------------------------
+  // Choosing a percentage plan costs nothing upfront: it is active at once
+  // and SafeLinks takes its % of each sale (see fees.js).
+  router.post("/api/reseller/license/pay-as-you-go", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const plan = await db.prepare("SELECT * FROM platform_plans WHERE id = ?").get(body?.planId);
+    if (!plan || plan.billing_type !== "percent" || !(Number(plan.fee_pct) > 0)) return json(res, 400, { error: "That is not a pay-as-you-go plan" });
+    const r = await db.prepare("SELECT status, company_name FROM resellers WHERE id = ?").get(resellerId);
+    const { feeSummary } = await import("../fees.js");
+    const s = await feeSummary(resellerId);
+    if (r.status === "suspended" && s.owed > 0) return json(res, 409, { error: "Please pay your outstanding fees first" });
+    const now = Date.now();
+    const forever = now + 100 * 365 * 86400000; // no renewal date: billed per sale
+    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?").run(plan.id, forever, resellerId);
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), "super_admin", "payment", "Reseller chose pay-as-you-go", `${r.company_name} is now on ${plan.name} (${plan.fee_pct}% of sales).`, now, 0, "resellers");
+    json(res, 200, { ok: true, plan: plan.name, feePct: Number(plan.fee_pct) });
+  });
+
+  router.get("/api/reseller/fees", async (req, res) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const { feeSummary } = await import("../fees.js");
+    const recent = await db.prepare("SELECT source, sale_amount, fee_pct, fee_amount, currency, status, created_at FROM platform_fees WHERE reseller_id = ? ORDER BY created_at DESC LIMIT 50").all(resellerId);
+    const pending = await db.prepare("SELECT id, amount, reference, time FROM license_payment_requests WHERE reseller_id = ? AND kind = 'fees' AND status = 'pending' ORDER BY time DESC LIMIT 1").get(resellerId);
+    json(res, 200, { ...(await feeSummary(resellerId)), recent, pendingPayment: pending || null });
+  });
+
+  // Owed fees are paid by bank transfer, confirmed by Super Admin like a
+  // licence payment.
+  router.post("/api/reseller/fees/pay", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const reference = String(body?.reference || "").trim();
+    if (!reference) return json(res, 400, { error: "Enter the transfer reference" });
+    const existing = await db.prepare("SELECT id FROM license_payment_requests WHERE reseller_id = ? AND status = 'pending'").get(resellerId);
+    if (existing) return json(res, 409, { error: "A payment is already waiting for confirmation" });
+    const r = await db.prepare("SELECT company_name, subscription_plan FROM resellers WHERE id = ?").get(resellerId);
+    const owed = await db.prepare("SELECT COALESCE(SUM(fee_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").get(resellerId);
+    const amount = Math.round(Number(owed.t) * 100) / 100;
+    if (!(amount > 0)) return json(res, 400, { error: "You have no fees to pay" });
+    const now = Date.now(), reqId = id("lp");
+    await db.prepare("INSERT INTO license_payment_requests (id,reseller_id,plan_id,amount,method,reference,status,time,receipt_url,kind) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(reqId, resellerId, r.subscription_plan, amount, body?.method || "Bank Transfer", reference, "pending", now, body?.receiptUrl || null, "fees");
+    await db.prepare("UPDATE platform_fees SET payment_request_id = ? WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").run(reqId, resellerId);
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), "super_admin", "payment", "Fee payment confirmation needed", `${r.company_name} paid ${amount} in pay-as-you-go fees - ref: ${reference}.`, now, 0, "license");
+    json(res, 202, { ok: true, amount, requestId: reqId });
+  });
+
   // POST /api/reseller/upload-receipt — a reseller attaches a photo of
   // their own bank transfer receipt (or a PDF) for a license renewal.
   // Returns a URL to include as `receiptUrl` in POST /license/renew

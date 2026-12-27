@@ -1283,13 +1283,16 @@ export default function ResellerApp({ session, onExit, notify }) {
 
       {tab === "license" && (
         <>
+        <FeesPanel notify={notify} bankInfo={bankInfo.data} />
         <Panel title="License & subscription">
           {license.loading ? <Loading /> : license.data && (
             <>
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 16 }}>
                 <StatCard icon={Key} label="License key" value={license.data.license_key} tone={T.secondary} />
-                <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />
-                <StatCard icon={Package} label="Current tier" value={license.data.subscription_plan} tone={T.primary} />
+                {(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.billing_type === "percent"
+                  ? <StatCard icon={Clock} label="Billing" value={`Pay as you go · ${Number((platformPlans.data || []).find((p) => p.id === license.data.subscription_plan).fee_pct)}% of sales`} tone={T.success} />
+                  : <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />}
+                <StatCard icon={Package} label="Current tier" value={(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.name || license.data.subscription_plan} tone={T.primary} />
               </div>
 
               {license.data.pendingPayment ? (
@@ -1304,6 +1307,13 @@ export default function ResellerApp({ session, onExit, notify }) {
                 <PlanChooser
                   chosenPlanId={chosenPlanId} setChosenPlanId={setChosenPlanId} platformPlans={platformPlans} platformCurrency={platformCurrency}
                   onContinue={() => setLicenseStep("pay")} onCancel={() => setLicenseStep("view")}
+                  onPayg={async () => {
+                    try {
+                      const r = await http.post("/api/reseller/license/pay-as-you-go", { planId: chosenPlanId });
+                      notify(`You're on ${r.plan}: SafeLinks takes ${r.feePct}% of each sale, no monthly fee.`);
+                      setLicenseStep("view"); license.refetch(); platformPlans.refetch();
+                    } catch (e) { notify(e.message); }
+                  }}
                 />
               ) : (
                 bankInfo.data && (
@@ -1631,8 +1641,54 @@ function SyncStatusBanner({ onSynced }) {
   );
 }
 
-function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCurrency, onContinue, onCancel }) {
+// Pay-as-you-go: SafeLinks' share of sales. Online sales are split by
+// Paystack automatically; cash sales are owed and paid here.
+function FeesPanel({ notify, bankInfo }) {
+  const fees = useResource(() => http.get("/api/reseller/fees"), []);
+  const [ref, setRef] = useState("");
+  const f = fees.data;
+  if (!f || !(f.feePct > 0 || f.owed > 0)) return null;
+  const naira = (n) => "₦" + Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const daysLeft = f.suspendAt ? Math.max(0, Math.ceil((f.suspendAt - Date.now()) / 86400000)) : null;
+  return (
+    <div style={{ marginBottom: 14 }}>
+    <Panel title={`Pay as you go · ${f.feePct}% of each sale`}>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 12 }}>
+        <StatCard icon={TrendingUp} label="Sales this month" value={naira(f.monthSales)} tone={T.primary} />
+        <StatCard icon={CheckCircle2} label="SafeLinks fees paid this month" value={naira(f.monthCollected)} tone={T.success} />
+        <StatCard icon={AlertCircle} label="Fees owed (cash sales)" value={naira(f.owed)} tone={f.owed > 0 ? T.warning : T.success} />
+      </div>
+      <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, marginBottom: 10 }}>
+        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (printed vouchers, scratch cards): the {f.feePct}% is added here for you to pay.
+      </div>
+      {f.pendingPayment ? (
+        <div style={{ background: `${T.warning}12`, border: `1px solid ${T.warning}44`, borderRadius: 10, padding: 12, fontSize: 13 }}>
+          Your payment of <b>{naira(f.pendingPayment.amount)}</b> (ref {f.pendingPayment.reference}) is waiting for confirmation.
+        </div>
+      ) : f.owed > 0 && (
+        <div style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: 12 }}>
+          <div style={{ fontSize: 13, marginBottom: 8 }}>
+            Please pay <b>{naira(f.owed)}</b>{daysLeft != null && <> within <b>{daysLeft} day{daysLeft === 1 ? "" : "s"}</b> to keep your account active</>}.
+            {bankInfo?.bank_account_number && <> Transfer to <b>{bankInfo.bank_name}</b> · {bankInfo.bank_account_number} · {bankInfo.bank_account_name}.</>}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input style={{ ...inputStyle, maxWidth: 260 }} placeholder="Transfer reference" value={ref} onChange={(e) => setRef(e.target.value)} />
+            <Btn disabled={!ref.trim()} onClick={async () => {
+              try { const r = await http.post("/api/reseller/fees/pay", { reference: ref.trim() }); notify(`Payment of ${naira(r.amount)} sent for confirmation.`); setRef(""); fees.refetch(); }
+              catch (e) { notify(e.message); }
+            }}>I have paid</Btn>
+          </div>
+        </div>
+      )}
+    </Panel>
+    </div>
+  );
+}
+
+function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCurrency, onContinue, onCancel, onPayg }) {
   const list = platformPlans.data || [];
+  const chosen = list.find((p) => p.id === chosenPlanId);
+  const isPayg = chosen?.billing_type === "percent";
   return (
     <div>
       <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Choose your platform plan</div>
@@ -1641,14 +1697,26 @@ function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCur
         {list.map((p) => (
           <div key={p.id} onClick={() => setChosenPlanId(p.id)} style={{ border: `2px solid ${chosenPlanId === p.id ? T.primary : T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
             <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
-            <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
-            <div style={{ fontSize: 11.5, color: T.sub }}>Up to {p.maxClients ?? p.max_clients} clients · {p.maxDevicesPerClient ?? p.max_devices_per_client} devices/client</div>
+            {p.billing_type === "percent" ? (
+              <>
+                <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{Number(p.fee_pct)}%<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}> of each sale</span></div>
+                <div style={{ fontSize: 11.5, color: T.success, fontWeight: 600, marginBottom: 4 }}>No monthly fee · pay as you go</div>
+              </>
+            ) : (
+              <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
+            )}
+            {p.description && <div style={{ fontSize: 11.5, color: T.sub, marginBottom: 4 }}>{p.description}</div>}
+            <div style={{ fontSize: 11.5, color: T.sub }}>Up to {p.maxClients ?? p.max_clients} clients · {p.maxDevicesPerClient ?? p.max_devices_per_client ?? p.max_devices} devices/client</div>
           </div>
         ))}
       </div>
       )}
       <div style={{ display: "flex", gap: 8 }}>
-        <Btn onClick={onContinue} disabled={!chosenPlanId}>Continue to payment <ChevronRight size={14} /></Btn>
+        {isPayg ? (
+          <Btn onClick={onPayg}>Start pay-as-you-go (no payment now) <ChevronRight size={14} /></Btn>
+        ) : (
+          <Btn onClick={onContinue} disabled={!chosenPlanId}>Continue to payment <ChevronRight size={14} /></Btn>
+        )}
         <Btn variant="ghost" onClick={onCancel}>Cancel</Btn>
       </div>
     </div>

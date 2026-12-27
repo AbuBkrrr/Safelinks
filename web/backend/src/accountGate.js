@@ -20,6 +20,7 @@ export async function resellerStanding(resellerId) {
 const RESELLER_ALLOWED = [
   /^\/api\/reseller\/license/, /^\/api\/reseller\/product-key/, /^\/api\/reseller\/support/,
   /^\/api\/reseller\/notifications/, /^\/api\/reseller\/payout/, /^\/api\/payments\//,
+  /^\/api\/reseller\/fees/, /^\/api\/reseller\/upload-receipt$/,
 ];
 // Portal actions that start a NEW sale.
 const PORTAL_SALE = /^\/api\/portal\/([^/]+)\/(transfer-checkout|card-checkout|trial|redeem|signup|me\/buy)$/;

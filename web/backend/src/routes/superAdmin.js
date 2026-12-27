@@ -4,6 +4,10 @@ import { authenticate } from "../auth.js";
 import { effectiveRouterStatus } from "./router.js";
 import { saveUpload } from "../uploads.js";
 
+// Platform plan billing: "fixed" monthly fee, or "percent" of every sale.
+const billingType = (v) => (v === "fixed" || v === "percent" ? v : null);
+const feePct = (v) => (v == null || v === "" || !(Number(v) >= 0 && Number(v) <= 50) ? null : Math.round(Number(v) * 100) / 100);
+
 function requireSuperAdmin(req, res) {
   const auth = authenticate(req, "super_admin");
   if (!auth.ok) { json(res, auth.status, { error: auth.error }); return null; }
@@ -57,7 +61,7 @@ export function registerSuperAdminRoutes(router) {
     return json(res, 200, {
       plans: rows.map(r => ({
         ...r,
-        price: r.monthly_price_ngn,
+        price: r.price,
         maxClients: r.max_clients,
         maxDevicesPerClient: r.max_devices ?? r.max_devices_per_client,
         maxRouters: r.max_routers,
@@ -80,7 +84,9 @@ export function registerSuperAdminRoutes(router) {
         max_routers = COALESCE(?, max_routers),
         max_vouchers = COALESCE(?, max_vouchers),
         bandwidth_cap_mbps = COALESCE(?, bandwidth_cap_mbps),
-        features = COALESCE(?::jsonb, features)
+        features = COALESCE(?::jsonb, features),
+        billing_type = COALESCE(?, billing_type),
+        fee_pct = COALESCE(?, fee_pct)
         WHERE id = ?`).run(
         b.name || null, b.description || null,
         b.maxDevices == null ? null : Number(b.maxDevices),
@@ -89,6 +95,7 @@ export function registerSuperAdminRoutes(router) {
         b.maxVouchers == null ? null : Number(b.maxVouchers),
         b.bandwidthCapMbps == null ? null : Number(b.bandwidthCapMbps),
         b.features ? JSON.stringify(b.features) : null,
+        billingType(b.billingType), feePct(b.feePct),
         params.id);
       return json(res, 200, { ok: true });
     } catch (e) {
@@ -101,13 +108,15 @@ export function registerSuperAdminRoutes(router) {
     if (!requireSuperAdmin(req, res)) return;
     const b = body || {};
     if (!b.id || !b.name) return json(res, 400, { error: "id and name required" });
-    await db.prepare(`INSERT INTO platform_plans (id, name, description, monthly_price_ngn, yearly_price_ngn, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+    if (await db.prepare("SELECT 1 FROM platform_plans WHERE id = ?").get(b.id)) return json(res, 409, { error: "A plan with that id already exists" });
+    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       b.id, b.name, b.description || "",
-      Number(b.monthlyPriceNgn || 0), Number(b.yearlyPriceNgn || 0),
+      Number(b.price ?? b.monthlyPriceNgn ?? 0),
       Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
       Number(b.maxVouchers || 200), Number(b.bandwidthCapMbps || 50),
-      JSON.stringify(b.features || {}));
+      JSON.stringify(b.features || {}),
+      billingType(b.billingType) || "fixed", feePct(b.feePct) ?? 0);
     return json(res, 201, { ok: true, id: b.id });
   });
 
@@ -315,6 +324,18 @@ export function registerSuperAdminRoutes(router) {
     const now = Date.now();
     await db.prepare("UPDATE license_payment_requests SET status = ?, decided_at = ? WHERE id = ?").run(body.decision, now, params.id);
 
+    if (body.decision === "confirmed" && reqRow.kind === "fees") {
+      await db.prepare("UPDATE platform_fees SET status = 'paid', paid_at = ? WHERE payment_request_id = ? AND status = 'owed'").run(now, reqRow.id);
+      await db.prepare("UPDATE resellers SET status = 'active' WHERE id = ? AND status = 'suspended'").run(reqRow.reseller_id);
+      await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("pay"), "reseller", reqRow.reseller_id, reqRow.amount, reqRow.method, "completed", now, "Pay-as-you-go fees");
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), `reseller:${reqRow.reseller_id}`, "payment", "Fee payment confirmed", `Your SafeLinks fee payment of ${reqRow.amount} was confirmed. Thank you.`, now, 0, "license");
+      return json(res, 200, { ok: true });
+    }
+    if (body.decision === "rejected" && reqRow.kind === "fees") {
+      await db.prepare("UPDATE platform_fees SET payment_request_id = NULL WHERE payment_request_id = ?").run(reqRow.id);
+    }
     if (body.decision === "confirmed") {
       await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?")
         .run(reqRow.plan_id, now + 30 * 86400000, reqRow.reseller_id);

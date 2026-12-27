@@ -47,7 +47,15 @@ function paystackRequest(method, path, body) {
 }
 
 // Initialize a transaction. Returns { authorization_url, reference }.
-export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount }) {
+// Pay-as-you-go plans: SafeLinks keeps exactly its fee from this payment
+// (overrides the subaccount's default split) and the reseller's share
+// carries Paystack's own charge.
+function splitOverride(platformFee) {
+  if (!(Number(platformFee) > 0)) return {};
+  return { transaction_charge: Math.round(Number(platformFee) * 100), bearer: "subaccount" };
+}
+
+export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount, platformFee }) {
   const amountMinor = Math.round(Number(amountMajor) * 100); // Paystack uses kobo/cents
   const { status, body } = await paystackRequest("POST", "/transaction/initialize", {
     email,
@@ -56,7 +64,7 @@ export async function initiatePayment({ amountMajor, currency, email, reference,
     reference,
     callback_url: callbackUrl,
     metadata,
-    ...(subaccount ? { subaccount } : {}),
+    ...(subaccount ? { subaccount, ...splitOverride(platformFee) } : {}),
   });
   if (status !== 200 || !body.status) {
     throw new Error(body.message || `Paystack init failed (HTTP ${status})`);
@@ -102,7 +110,7 @@ export function verifyWebhookSignature(rawBody, signature) {
 // then sends charge.success to our webhook, which unlocks access with no
 // human in the loop. Requires "Pay with Transfer" enabled on the Paystack
 // account. Response fields are read defensively.
-export async function chargeBankTransfer({ amountMajor, email, reference, metadata, subaccount, expiresInMinutes = 30 }) {
+export async function chargeBankTransfer({ amountMajor, email, reference, metadata, subaccount, platformFee, expiresInMinutes = 30 }) {
   const body = {
     email,
     amount: Math.round(Number(amountMajor) * 100),
@@ -110,7 +118,7 @@ export async function chargeBankTransfer({ amountMajor, email, reference, metada
     metadata,
     bank_transfer: { account_expires_at: new Date(Date.now() + expiresInMinutes * 60000).toISOString() },
   };
-  if (subaccount) body.subaccount = subaccount;
+  if (subaccount) Object.assign(body, { subaccount }, splitOverride(platformFee));
   const { status, body: r } = await paystackRequest("POST", "/charge", body);
   const d = r?.data || {};
   if (!(status >= 200 && status < 300) || !r?.status || !d.account_number) {

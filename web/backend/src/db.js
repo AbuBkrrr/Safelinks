@@ -238,6 +238,15 @@ export async function migrate() {
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS max_vouchers INTEGER DEFAULT 200;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS bandwidth_cap_mbps INTEGER DEFAULT 50;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS features JSONB DEFAULT '{}'::jsonb;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS fee_pct REAL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS platform_fees (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, source TEXT NOT NULL, ref TEXT,
+      sale_amount REAL NOT NULL, fee_pct REAL NOT NULL, fee_amount REAL NOT NULL, currency TEXT DEFAULT 'NGN',
+      status TEXT NOT NULL, created_at BIGINT NOT NULL, paid_at BIGINT, payment_request_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS platform_fees_reseller ON platform_fees (reseller_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS platform_fees_ref ON platform_fees (reseller_id, source, ref);
     -- End-user plan duration — allow hours/minutes, not just days.
     ALTER TABLE plans ADD COLUMN IF NOT EXISTS duration_unit TEXT DEFAULT 'day';
     ALTER TABLE plans ADD COLUMN IF NOT EXISTS duration_value INTEGER;
@@ -321,6 +330,7 @@ export async function migrate() {
       FOREIGN KEY (reseller_id) REFERENCES resellers(id),
       FOREIGN KEY (plan_id) REFERENCES platform_plans(id)
     );
+    ALTER TABLE license_payment_requests ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'license';
 
     -- Short-lived pairing codes for the self-registering router agent
     -- (see router-scripts/). A reseller generates one from the

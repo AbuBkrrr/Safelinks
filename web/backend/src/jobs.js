@@ -1,3 +1,4 @@
+import { OWED_WARN_DAYS, OWED_SUSPEND_DAYS } from "./fees.js";
 // Two lightweight recurring sweeps — not a job queue. This system has
 // no external side effects to retry with backoff (no payment gateway,
 // no automated email/WhatsApp sending), so a real queue library
@@ -82,6 +83,43 @@ export async function sweepLicenseExpiry() {
     });
   }
   return newlyExpired.length;
+}
+
+/** Pay-as-you-go plans: fees owed on cash sales must be paid. A reminder
+ *  after OWED_WARN_DAYS, suspension after OWED_SUSPEND_DAYS (counted from the
+ *  oldest unpaid fee). A fee payment waiting for confirmation holds it off;
+ *  confirming it reactivates the account. */
+export async function sweepOwedFees() {
+  const now = Date.now(), DAY = 86400000;
+  const rows = await db.prepare(`
+    SELECT f.reseller_id, r.company_name, r.email, r.status, MIN(f.created_at) AS oldest, SUM(f.fee_amount) AS owed
+    FROM platform_fees f JOIN resellers r ON r.id = f.reseller_id
+    WHERE f.status = 'owed' AND f.payment_request_id IS NULL AND r.status IN ('active','trial')
+    GROUP BY f.reseller_id, r.company_name, r.email, r.status`).all();
+  let suspended = 0;
+  for (const r of rows) {
+    const age = now - Number(r.oldest);
+    const owed = Math.round(Number(r.owed) * 100) / 100;
+    if (age > OWED_SUSPEND_DAYS * DAY) {
+      await db.prepare("UPDATE resellers SET status = 'suspended' WHERE id = ?").run(r.reseller_id);
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), `reseller:${r.reseller_id}`, "alert", "Account paused: unpaid SafeLinks fees",
+          `You owe ${owed} in fees from cash sales. Pay it from the License tab and your account is reactivated once confirmed.`, now, 0, "license");
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), "super_admin", "alert", "Reseller suspended for unpaid fees", `${r.company_name} owes ${owed} in pay-as-you-go fees.`, now, 0, "resellers");
+      suspended++;
+    } else if (age > OWED_WARN_DAYS * DAY) {
+      const day = Math.floor(age / DAY);
+      const key = `fees-warn-${r.reseller_id}-${day}`;
+      const seen = await db.prepare("SELECT 1 FROM notifications WHERE id = ?").get(key);
+      if (!seen) {
+        await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+          .run(key, `reseller:${r.reseller_id}`, "alert", "SafeLinks fees due",
+            `You owe ${owed} in fees from cash sales. Please pay within ${OWED_SUSPEND_DAYS - day} day(s) to avoid your account being paused.`, now, 0, "license");
+      }
+    }
+  }
+  return suspended;
 }
 
 /** Customer vouchers past expires_at: mark expired and queue router
@@ -197,6 +235,7 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
   }, routerSweepMs);
   const licenseTimer = setInterval(() => {
     sweepLicenseExpiry().catch((err) => console.error("License expiry sweep failed:", err.message));
+    sweepOwedFees().catch((err) => console.error("Owed fees sweep failed:", err.message));
   }, licenseSweepMs);
   const voucherTimer = setInterval(() => {
     sweepVoucherExpiry().catch((err) => console.error("Voucher expiry sweep failed:", err.message));
