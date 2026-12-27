@@ -21,9 +21,32 @@
 import { db, id } from "./db.js";
 
 let transporter = null;
+import { existsSync } from "node:fs";
+function sendmailPath() {
+  if (process.env.SENDMAIL_PATH === "off") return null;
+  for (const p of [process.env.SENDMAIL_PATH, "/usr/sbin/sendmail", "/usr/lib/sendmail"]) if (p && existsSync(p)) return p;
+  return null;
+}
+/** Can we send email at all (SMTP settings or the server's own mail)? */
+export function emailConfigured() {
+  return Boolean(process.env.SMTP_HOST) || Boolean(sendmailPath());
+}
+function defaultFrom() {
+  if (process.env.SMTP_FROM) return process.env.SMTP_FROM;
+  let host = "safelinks.com.ng";
+  try { host = new URL(process.env.APP_URL || "https://safelinks.com.ng").hostname.replace(/^www\./, ""); } catch (_) {}
+  return `SafeLinks <no-reply@${host}>`;
+}
 function getTransporter() {
   if (transporter !== null) return transporter; // cached, including the "false" (unconfigured) case
   if (!process.env.SMTP_HOST) {
+    // cPanel hosting has its own mail server: use it when no SMTP is set.
+    if (sendmailPath()) {
+      return import("nodemailer").then((nodemailer) => {
+        transporter = nodemailer.createTransport({ sendmail: true, newline: "unix", path: sendmailPath() });
+        return transporter;
+      });
+    }
     transporter = false;
     return transporter;
   }
@@ -48,8 +71,8 @@ export async function sendEmail({ to, subject, text }) {
   try {
     const t = await getTransporter();
     if (t) {
-      await t.sendMail({ from: process.env.SMTP_FROM || "SAFE_Links <aibrainsventures@gmail.com>", to, subject, text });
-      return { sent: true, method: "smtp" };
+      await t.sendMail({ from: defaultFrom(), to, subject, text });
+      return { sent: true, method: process.env.SMTP_HOST ? "smtp" : "sendmail" };
     }
   } catch (err) {
     console.error(`sendEmail: SMTP send failed (falling back to manual notification): ${err.message}`);

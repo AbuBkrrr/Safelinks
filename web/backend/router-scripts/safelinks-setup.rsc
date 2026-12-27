@@ -139,6 +139,8 @@
 /ip hotspot walled-garden ip add action=accept dst-address-list="safelinks-portal" comment="SafeLinks portal"
 
 # --- 6b. Lock the router --------------------------------------------------
+# Trust the built-in certificate authorities so HTTPS checks can verify sites.
+:do { /certificate settings set builtin-trust-anchors=trusted } on-error={}
 # Only what SafeLinks needs stays on; no unused ways in.
 :foreach s in={"telnet";"ftp";"api";"api-ssl"} do={ :do { /ip service set [find name=$s] disabled=yes } on-error={} }
 :do { /tool mac-server set allowed-interface-list=none } on-error={}
@@ -296,28 +298,67 @@
 }
 
 # Watchdog: if the router can't reach SafeLinks for __WDTICKS__ x 10 minutes
-# (for example SafeLinks is blocked upstream so disconnect orders can't
-# arrive), customers are paused until contact comes back. The count is kept
-# in the scheduler's comment so a reboot doesn't reset it.
-/system script add name="safelinks-watchdog" policy=read,write,policy,test source={
+# (for example SafeLinks is blocked upstream), vouchers nobody has started
+# yet stop working, so no new sales happen without SafeLinks. Customers who
+# already paid keep browsing until their own time runs out. If SafeLinks is
+# down for everyone (asked from Supabase, which is hosted separately and
+# checked over HTTPS so it can't be faked), nothing is counted at all.
+# The count lives in the scheduler's comment so a reboot doesn't reset it.
+/system script add name="safelinks-watchdog" policy=ftp,read,write,policy,test,sensitive source={
+    :global slApi
+    :global slRouterId
+    :global slKey
+    :if ([:len $slRouterId] = 0) do={ :do { /system script run safelinks-cred } on-error={} }
     :local n 0
     :do { :set n [:tonum [/system scheduler get [find name="safelinks-watchdog"] comment]] } on-error={}
     :if ([:typeof $n] != "num") do={ :set n 0 }
-    :set n ($n + 1)
-    /system scheduler set [find name="safelinks-watchdog"] comment=[:tostr $n]
-    :if ($n >= __WDTICKS__) do={
-        :local hu [/ip hotspot user find where comment="SafeLinks" disabled=no]
-        :if ([:len $hu] > 0) do={
-            /ip hotspot user set $hu disabled=yes comment="SafeLinks-held"
-            :log error "safelinks: no contact with SafeLinks, customers paused"
-            :do { /ip hotspot active remove [find] } on-error={}
-            :do { /ip hotspot cookie remove [find] } on-error={}
+    :if ($n = 0) do={
+        # In contact: tell SafeLinks which logins have been used (printed
+        # vouchers first used while the router was out of contact count too).
+        :local used ""
+        :foreach u in=[/ip hotspot user find where comment~"^SafeLinks"] do={
+            :if ([/ip hotspot user get $u uptime] > 0s) do={ :set used ($used . [/ip hotspot user get $u name] . ",") }
         }
-        :local hb [/ip hotspot ip-binding find where comment="SafeLinks device" disabled=no]
-        :if ([:len $hb] > 0) do={ /ip hotspot ip-binding set $hb disabled=yes comment="SafeLinks device-held" }
+        :if ([:len $used] > 0) do={
+            :do { /tool fetch url=($slApi . "/api/agent/used") http-method=post http-data=("router_id=" . $slRouterId . "&api_key=" . $slKey . "&users=" . $used) check-certificate=no output=none } on-error={}
+        }
+    }
+    :local down false
+    :if ($n > 0 && [:len "__STATUSURL__"] > 0) do={
+        :local s ""
+        :do {
+            :if ([:pick "__STATUSURL__" 0 6] = "https:") do={
+                :set s ([/tool fetch url="__STATUSURL__" http-header-field="apikey: __STATUSKEY__" check-certificate=yes as-value output=user]->"data")
+            } else={
+                :set s ([/tool fetch url="__STATUSURL__" http-header-field="apikey: __STATUSKEY__" check-certificate=no as-value output=user]->"data")
+            }
+        } on-error={}
+        :local p [:find $s "\"age\":"]
+        :if ([:typeof $p] != "nil") do={
+            :local e [:find $s "}" $p]
+            :local age [:tonum [:pick $s ($p + 6) $e]]
+            :if ([:typeof $age] = "num" && $age > 600) do={ :set down true }
+        }
+    }
+    :if ($down) do={
+        :log warning "safelinks: SafeLinks is down for everyone, customers kept online"
+    } else={
+        :set n ($n + 1)
+        /system scheduler set [find name="safelinks-watchdog"] comment=[:tostr $n]
+    }
+    :if ($n >= __WDTICKS__) do={
+        :local held 0
+        :foreach u in=[/ip hotspot user find where comment="SafeLinks" disabled=no] do={
+            :local nm [/ip hotspot user get $u name]
+            :if ([/ip hotspot user get $u uptime] = 0s && [:len [/ip hotspot active find where user=$nm]] = 0) do={
+                /ip hotspot user set $u disabled=yes comment="SafeLinks-held"
+                :set held ($held + 1)
+            }
+        }
+        :if ($held > 0) do={ :log error ("safelinks: no contact with SafeLinks, " . $held . " unused vouchers paused") }
     }
 }
-/system scheduler add name="safelinks-watchdog" interval=10m start-time=startup comment="0" on-event="/system script run safelinks-watchdog" policy=read,write,policy,test
+/system scheduler add name="safelinks-watchdog" interval=10m start-time=startup comment="0" on-event="/system script run safelinks-watchdog" policy=ftp,read,write,policy,test,sensitive
 
 :local paired false
 :do { /system script run safelinks-register; :set paired true } on-error={ :log error "safelinks: pairing failed" }

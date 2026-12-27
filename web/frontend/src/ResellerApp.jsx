@@ -724,6 +724,8 @@ export default function ResellerApp({ session, onExit, notify }) {
         </div>
       )}
 
+      <VerifyAccount notify={notify} />
+
       {tab === "vouchers" && (
         <Panel title="Generate Vouchers" style={{ marginBottom: 14 }}>
           <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 14, maxWidth: 640 }}>
@@ -1646,6 +1648,66 @@ function SyncStatusBanner({ onSynced }) {
 
 // Pay-as-you-go: SafeLinks' share of sales. Online sales are split by
 // Paystack automatically; cash sales are owed and paid here.
+// WhatsApp number + email, each confirmed with a 6-digit code. Until both
+// are done the dashboard is view-only (the server enforces it too).
+function VerifyAccount({ notify }) {
+  const v = useResource(() => http.get("/api/reseller/verification"), []);
+  const d = v.data;
+  if (!d || d.complete) return null;
+  const needPhone = d.phoneRequired && !d.phoneVerified;
+  const needEmail = d.emailRequired && !d.emailVerified;
+  return (
+    <Panel title="Verify your account to continue">
+      <div style={{ fontSize: 13.5, color: T.ink, lineHeight: 1.6, marginBottom: 12 }}>
+        Confirm your WhatsApp number and email. Each can be used by one SafeLinks account only. Until then you can look around but not make changes.
+      </div>
+      <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+        {d.phoneRequired && <VerifyStep channel="phone" label="WhatsApp number" done={d.phoneVerified} initial={d.phone} notify={notify} onDone={v.refetch} />}
+        {d.emailRequired && <VerifyStep channel="email" label="Email" done={d.emailVerified} initial={d.email} notify={notify} onDone={v.refetch} />}
+      </div>
+      {!needPhone && !needEmail ? null : null}
+    </Panel>
+  );
+}
+
+function VerifyStep({ channel, label, done, initial, notify, onDone }) {
+  const [target, setTarget] = useState(initial || "");
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const box = { border: `1px solid ${done ? T.success : T.border}`, borderRadius: 10, padding: 14, background: done ? `${T.success}10` : "#fff" };
+  if (done) return <div style={box}><b>{label}</b><div style={{ marginTop: 6, color: T.success, fontWeight: 600 }}>✓ Verified · {initial}</div></div>;
+  const send = async () => {
+    setBusy(true);
+    try { const r = await http.post("/api/reseller/verify/send", { channel, phone: channel === "phone" ? target : undefined }); setSent(true); notify(`Code sent to ${r.sentTo}${r.via === "sms" ? " by SMS" : channel === "phone" ? " on WhatsApp" : ""}`); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  const confirm = async () => {
+    setBusy(true);
+    try { await http.post("/api/reseller/verify/confirm", { channel, code }); notify(`${label} verified`); onDone(); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  return (
+    <div style={box}>
+      <b>{label}</b>
+      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        {channel === "phone"
+          ? <input style={{ ...inputStyle, flex: 1, minWidth: 160 }} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="08031234567" inputMode="tel" />
+          : <div style={{ flex: 1, alignSelf: "center", fontSize: 13 }}>{target}</div>}
+        <Btn size="sm" disabled={busy} onClick={send}>{sent ? "Send again" : channel === "phone" ? "Send WhatsApp code" : "Email me a code"}</Btn>
+      </div>
+      {sent && (
+        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <input style={{ ...inputStyle, flex: 1, letterSpacing: 4, fontSize: 16 }} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" inputMode="numeric" />
+          <Btn size="sm" disabled={busy || code.length !== 6} onClick={confirm}>Verify</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FeesPanel({ notify, bankInfo, onChange }) {
   const fees = useResource(() => http.get("/api/reseller/fees"), []);
   const refresh = () => { fees.refetch(); onChange?.(); };

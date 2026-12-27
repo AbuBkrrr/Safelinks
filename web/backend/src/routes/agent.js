@@ -7,6 +7,18 @@ import { queueVoucherOnRouters, commandLine } from "../routerCommands.js";
 import { recordFee } from "../fees.js";
 import { planDurationMs } from "../planDuration.js";
 
+/** First login on a printed voucher: its plan time starts now and, sold for
+ *  cash, SafeLinks' share (pay-as-you-go) is owed. Returns true if it was new. */
+async function markFirstUse(resellerId, username, now) {
+  const fresh = await db.prepare("SELECT p.*, v.id, v.sale_price FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(username, resellerId);
+  if (!fresh) return false;
+  const c = await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
+    .run(now, now + planDurationMs(fresh), username, resellerId);
+  if (c.changes !== 1) return false;
+  await recordFee(resellerId, { source: "voucher", ref: fresh.id, saleAmount: fresh.sale_price ?? fresh.price, collected: false, durationMs: planDurationMs(fresh) });
+  return true;
+}
+
 // ─── Numeric coercion for RouterOS values ──────────────────────
 // RouterOS returns uptime as "1w2d3h4m5s" and cpu-load possibly as
 // "5%" — both produce NaN when passed through Number(). Postgres BIGINT
@@ -331,6 +343,20 @@ export function registerAgentRoutes(router) {
   // POST /api/agent/report
   // Router agent posts metrics + currently connected clients every 30s.
   // Body: { router_id, api_key, metrics: {cpu, ramUsed, ramTotal, uptime}, sessions: [{mac, ip, username, bytesIn, bytesOut, startedAt}] }
+  // POST /api/agent/used — logins the router has seen used (uptime > 0),
+  // sent every 10 minutes, so printed vouchers first used while the router
+  // was out of contact are still counted.
+  router.post("/api/agent/used", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "agent-used", { max: 60, windowMs: 15 * 60000, respond: "text" })) return;
+    const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
+    if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
+    const names = String(body.users || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 5000);
+    const now = Date.now();
+    let n = 0;
+    for (const u of names) if (await markFirstUse(rt.reseller_id, u, now)) n++;
+    ok(res, ["used accepted", "started=" + n]);
+  });
+
   router.post("/api/agent/report", async (req, res, { body }) => {
     // FIX: accept flat form encoding — heartbeat.rsc sends rid/key/cpu/...
     // Form-encoded bodies arrive as { rid, key, cpu, ramUsed, ramTotal, uptime, sessions? }
@@ -414,14 +440,7 @@ export function registerAgentRoutes(router) {
       const used = num(s.userTotal) + num(s.bytesIn) + num(s.bytesOut);
       await db.prepare("UPDATE vouchers SET bytes_used = GREATEST(COALESCE(bytes_used,0), ?), router_id = COALESCE(router_id, ?) WHERE username = ? AND reseller_id = ?")
         .run(used, router_id, s.username, rt.reseller_id);
-      // First login on a printed voucher: its plan time starts now.
-      const fresh = await db.prepare("SELECT p.*, v.id, v.sale_price FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(s.username, rt.reseller_id);
-      if (fresh) {
-        await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
-          .run(now, now + planDurationMs(fresh), s.username, rt.reseller_id);
-        // Sold for cash: SafeLinks' share (pay-as-you-go plans) is owed.
-        await recordFee(rt.reseller_id, { source: "voucher", ref: fresh.id, saleAmount: fresh.sale_price ?? fresh.price, collected: false, durationMs: planDurationMs(fresh) });
-      }
+      await markFirstUse(rt.reseller_id, s.username, now);
     }
     return ok(res, ["report accepted", "metrics=" + (metrics ? "yes" : "no"), "sessions=" + (Array.isArray(sessions) ? sessions.length : 0)]);
   });

@@ -485,6 +485,25 @@ export async function migrate() {
   // keeps working unchanged.
   await db.exec(`ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS attachment_url TEXT;`);
   await db.exec(`ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS attachment_url TEXT;`);
+  // Reseller identity checks: a verified WhatsApp number and email, each
+  // usable by one account only (stops opening a new account to dodge fees).
+  await db.exec(`
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN DEFAULT FALSE;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS verified_phone TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_resellers_verified_phone ON resellers(verified_phone) WHERE verified_phone IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS verify_codes (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT NOT NULL,
+      code_hash TEXT NOT NULL, attempts INTEGER DEFAULT 0, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_verify_codes_reseller ON verify_codes(reseller_id, channel);
+  `);
+  // Supabase publishes tables over its own web API: keep every table behind
+  // row-level security (the app's own connection owns the tables and is not
+  // affected), including tables added by future updates.
+  await db.exec(`DO $$ DECLARE t record; BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity LOOP
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+    END LOOP; END $$;`);
 }
 
 // What every installation needs, demo data or not: the license plans

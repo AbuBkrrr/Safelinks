@@ -196,6 +196,13 @@ export function registerAuthRoutes(router) {
     // Phone is now REQUIRED — used for WhatsApp delivery + account recovery.
     // Accept Nigerian/global formats; strip spaces/dashes/brackets before checking.
     const phoneDigits = phone ? phone.replace(/[\s\-()]/g, "") : "";
+    {
+      const { normalizePhone } = await import("../notify.js");
+      const np = normalizePhone(phoneDigits);
+      if (np && await db.prepare("SELECT 1 FROM resellers WHERE verified_phone = ?").get(np)) {
+        return json(res, 409, { error: "This phone number already belongs to a SafeLinks account. Log in to that account instead." });
+      }
+    }
     if (!phoneDigits || !/^\+?[1-9]\d{6,14}$/.test(phoneDigits)) {
       return json(res, 400, {
         error: "A valid phone number is required (e.g. +2348000000000)",

@@ -13,7 +13,7 @@ Tested on the local copy (backend + Postgres + virtual MikroTik CHR 7.25 + a tes
 | 6 | Switch an expired voucher or unsold scratch card back on | Reseller | Allowed | Refused |
 | 7 | Read the router admin password (dashboard, setup file) and change the router by hand | Reseller | Shown on dashboard and inside the setup file | Router makes its own password and reports it only to SafeLinks; only Super Admin can see it |
 | 8 | Add a router by hand and get its secret key ("Run installer" manual path) | Reseller | Allowed | Refused; only the SafeLinks setup adds routers |
-| 9 | Block SafeLinks at the modem so disconnect orders never arrive | Reseller | Customers stay online forever | Router watchdog pauses all customers after 3 hours without contact (survives reboot); restores them when contact returns |
+| 9 | Block SafeLinks at the modem so disconnect orders never arrive | Reseller | Customers stay online forever | After 3 hours without contact, vouchers nobody has started stop working (no new sales); paid customers finish their time. If Supabase says SafeLinks is down for everyone, nothing is paused. Count survives reboot; everything returns when contact does |
 | 10 | Re-pair the router, reconnect, or push logins while service is paused for unpaid fees | Reseller | Several paths put customers back online | Blocked at one central point |
 | 11 | Move the router to a new account to leave fees behind | Reseller | Allowed | Refused while fees are unpaid |
 | 12 | Print vouchers before a fixed licence expires and sell them for months | Reseller | Worked | Unsold printed vouchers stop when the licence lapses, work again on renewal |
@@ -22,6 +22,8 @@ Tested on the local copy (backend + Postgres + virtual MikroTik CHR 7.25 + a tes
 | 15 | Guess voucher codes | Customer | No limit | Limited per network and per business |
 | 16 | Payment verify accepting less than the price / another provider | Customer | Not checked | Amount, currency and provider must match |
 | 17 | Guess the Super Admin password from many addresses (fake X-Forwarded-For) | Anyone | Limit bypassable | Per-account lock (8 tries / 15 min) and the faked header is ignored |
+| 19 | Open a new account to walk away from unpaid fees | Reseller | Just sign up again | Each account must verify a WhatsApp number and email by code; a verified number or email can only belong to one account |
+| 20 | Printed voucher used and logged out before the router reports it | Reseller | Never counted | Router reports every used login every 10 minutes |
 | 18 | Forge a login token if JWT_SECRET is missing | Anyone | Public default secret | Random secret in production |
 
 Earlier this session: admin plan editing and the live router list had no login check (fixed).
@@ -33,3 +35,14 @@ Earlier this session: admin plan editing and the live router list had no login c
 
 ## After deploying
 Routers set up before this update still have their old settings (and the old password resellers may have seen). Press **Reset & lock** next to each router in Super Admin → Routers (or the reseller presses "Reset & set up again") to give them the locked setup.
+
+## Outage protection (how the router tells "SafeLinks down" from "SafeLinks blocked")
+Supabase checks https://safelinks.com.ng/health every minute (pg_cron + pg_net) and publishes only the age of the last good check (view `safelinks_status`). A router that can't reach SafeLinks asks Supabase over HTTPS with certificate checking. Last good check under 10 minutes ago means only this router is cut off, so it counts. Otherwise it's a real outage and nothing is counted.
+
+## Reseller verification setup
+WhatsApp codes need ONE of these in the hosting settings (.env):
+- Meta WhatsApp Cloud API: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and an approved *Authentication* template named `safelinks_code` (or set `WHATSAPP_OTP_TEMPLATE`).
+- or Termii: `TERMII_API_KEY` (WhatsApp channel, falls back to SMS).
+
+Email codes use `SMTP_*` settings, or the hosting's own mail server when none are set.
+Until a WhatsApp option is set, resellers are not asked for that step (Super Admin shows a warning). Super Admin can also mark a reseller verified: `POST /api/admin/resellers/:id/verified`.

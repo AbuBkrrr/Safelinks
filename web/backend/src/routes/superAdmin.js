@@ -148,6 +148,29 @@ export function registerSuperAdminRoutes(router) {
   });
 
   // GET /api/admin/routers/live — per-router metrics + connection status
+  // Which reseller identity checks are switched on (they need a way to send).
+  router.get("/api/admin/verification-status", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const { whatsappConfigured } = await import("../notify.js");
+    const { emailConfigured } = await import("../email.js");
+    json(res, 200, { whatsapp: whatsappConfigured(), email: emailConfigured() });
+  });
+  // Mark a reseller verified by hand (e.g. checked on a call).
+  router.post("/api/admin/resellers/:id/verified", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, phone FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    if (body?.email) await db.prepare("UPDATE resellers SET email_verified = TRUE WHERE id = ?").run(r.id);
+    if (body?.phone) {
+      const { normalizePhone } = await import("../notify.js");
+      const p = normalizePhone(body.phoneNumber || r.phone);
+      if (!p) return json(res, 400, { error: "No valid phone number" });
+      try { await db.prepare("UPDATE resellers SET phone_verified = TRUE, verified_phone = ? WHERE id = ?").run(p, r.id); }
+      catch (_) { return json(res, 409, { error: "That number is verified on another account" }); }
+    }
+    json(res, 200, { ok: true });
+  });
+
   // Router admin passwords are made by each router during setup and known
   // only to SafeLinks. Viewing one is logged.
   router.get("/api/admin/routers/:routerId/admin-pass", async (req, res, { params }) => {

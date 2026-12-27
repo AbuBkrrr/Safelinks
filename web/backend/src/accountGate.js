@@ -23,12 +23,29 @@ const RESELLER_ALLOWED = [
   /^\/api\/reseller\/notifications/, /^\/api\/reseller\/payout/, /^\/api\/payments\//,
   /^\/api\/reseller\/fees/, /^\/api\/reseller\/upload-receipt$/,
 ];
+// Allowed before the WhatsApp number and email are verified.
+const VERIFY_ALLOWED = [
+  /^\/api\/reseller\/verify\//, /^\/api\/reseller\/notifications/, /^\/api\/reseller\/support/,
+  /^\/api\/reseller\/fees/, /^\/api\/payments\//, /^\/api\/reseller\/upload-receipt$/,
+];
 // Portal actions that start a NEW sale.
 const PORTAL_SALE = /^\/api\/portal\/([^/]+)\/(transfer-checkout|card-checkout|trial|redeem|signup|me\/buy)$/;
 
 /** Returns true when it has already answered the request (blocked). */
 export async function accountGate(req, res, pathname) {
   if (req.method === "GET" || req.method === "OPTIONS") return false;
+  if (pathname.startsWith("/api/reseller/") && !VERIFY_ALLOWED.some((re) => re.test(pathname))) {
+    const h = req.headers["authorization"] || "";
+    const p = verifyToken(h.startsWith("Bearer ") ? h.slice(7) : null);
+    if (p && p.role === "reseller") {
+      const { verificationState } = await import("./routes/verify.js");
+      const v = await verificationState(p.resellerId || p.sub);
+      if (v && !v.complete) {
+        json(res, 403, { error: "Verify your WhatsApp number and email first (top of your dashboard).", code: "verify_required" });
+        return true;
+      }
+    }
+  }
   if (pathname.startsWith("/api/reseller/") && !RESELLER_ALLOWED.some((re) => re.test(pathname))) {
     const h = req.headers["authorization"] || "";
     const p = verifyToken(h.startsWith("Bearer ") ? h.slice(7) : null);

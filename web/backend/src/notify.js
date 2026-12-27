@@ -57,3 +57,45 @@ export async function sendMessage({ resellerId = null, to, body, kind = "info" }
 export function naira(n) {
   return "₦" + Number(n || 0).toLocaleString("en-NG", { maximumFractionDigits: 2 });
 }
+
+// ---- WhatsApp verification codes ---------------------------------------
+// 1) Meta WhatsApp Cloud API with an approved "authentication" template:
+//    WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_OTP_TEMPLATE
+//    (default "safelinks_code"), WHATSAPP_OTP_LANG (default "en").
+// 2) Termii on its WhatsApp channel (TERMII_API_KEY), else Termii SMS.
+export function whatsappConfigured() {
+  return Boolean((process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) || process.env.TERMII_API_KEY);
+}
+
+export async function sendOtp(to, code, resellerId = null) {
+  const phone = normalizePhone(to);
+  if (!phone) return { sent: false, error: "invalid phone" };
+  const text = `Your SafeLinks verification code is ${code}. It expires in 10 minutes. Don't share it.`;
+  let via = null, error = null;
+  if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
+    try {
+      const components = [{ type: "body", parameters: [{ type: "text", text: code }] }];
+      if (process.env.WHATSAPP_OTP_BUTTON !== "0") components.push({ type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: code }] });
+      const r = await fetch(`${(process.env.WHATSAPP_API_URL || "https://graph.facebook.com/v21.0").replace(/\/$/, "")}/${encodeURIComponent(process.env.WHATSAPP_PHONE_NUMBER_ID)}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` },
+        body: JSON.stringify({ messaging_product: "whatsapp", to: phone, type: "template",
+          template: { name: process.env.WHATSAPP_OTP_TEMPLATE || "safelinks_code", language: { code: process.env.WHATSAPP_OTP_LANG || "en" }, components } }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
+      via = "whatsapp";
+    } catch (e) { error = String(e.message || e).slice(0, 200); }
+  }
+  if (!via && process.env.TERMII_API_KEY) {
+    try { await sendViaTermii(phone, text, "whatsapp"); via = "whatsapp"; }
+    catch (e) {
+      error = String(e.message || e).slice(0, 200);
+      try { await sendViaTermii(phone, text, process.env.TERMII_CHANNEL || "generic"); via = "sms"; } catch (e2) { error = String(e2.message || e2).slice(0, 200); }
+    }
+  }
+  await db.prepare("INSERT INTO messages (id,reseller_id,to_phone,channel,kind,body,status,error,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run(id("msg"), resellerId, phone, via || "whatsapp", "verify", "Your SafeLinks verification code is ******", via ? "sent" : "failed", via ? null : (error || "no WhatsApp provider configured"), Date.now());
+  if (!via) console.log(`[verify] could not send code to ${phone}: ${error || "no WhatsApp provider configured"}${process.env.NODE_ENV !== "production" ? " (code " + code + ")" : ""}`);
+  return { sent: Boolean(via), via, error };
+}

@@ -23,6 +23,7 @@ import { registerMarketingRoutes, migrateMarketing } from "./routes/marketing.js
 import { registerRadiusRoutes } from "./routes/radius.js";
 import { registerInstallerRoutes } from "./routes/installer.js";
 import { registerInstallerPlanConfigRoutes } from "./routes/installerPlanConfig.js";
+import { registerVerifyRoutes } from "./routes/verify.js";
 import { registerPlanPricesRoutes, registerPublicPlansRoutes } from "./routes/planPrices.js";
 import { registerPaymentRoutes } from ".\/routes\/payments.js";
 
@@ -171,6 +172,7 @@ registerRadiusRoutes(router);
   registerPlanPricesRoutes(router);
   registerPublicPlansRoutes(router);
   registerPaymentRoutes(router);
+  registerVerifyRoutes(router);
 
   router.get("/health", async (req, res) =>
     json(res, 200, { ok: true, service: "safelinks-backend" })

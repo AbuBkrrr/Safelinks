@@ -20,6 +20,18 @@ const GATEWAY_HOSTS = [
   "accounts.google.com",
 ];
 
+// Independent "is SafeLinks up for everyone?" check for the router watchdog:
+// a Supabase view fed by a once-a-minute check of the live site (pg_cron +
+// pg_net). The key is Supabase's publishable key, which is public by design;
+// every table has row-level security and only this view is readable with it.
+const DEFAULT_STATUS_URL = "https://sjuvrbqbcdlnrzhjgffb.supabase.co/rest/v1/safelinks_status?select=age";
+const DEFAULT_STATUS_KEY = "sb_publishable_tlCuZaYhP8-gcL-8Aoz0Kw_Rm5X-ZUB";
+function routerStatusUrl() {
+  const v = process.env.ROUTER_STATUS_URL;
+  if (v === "off") return "";
+  return v || DEFAULT_STATUS_URL;
+}
+
 // RouterOS double-quoted string: escape \ " $ and drop control chars.
 export const ros = (v) => String(v ?? "").replace(/[\x00-\x1f]/g, "").replace(/[\\"$]/g, (c) => "\\" + c);
 
@@ -48,7 +60,8 @@ export async function buildSetupScript(req, pc) {
     API: api, PORTAL: portal, RID: pc.reseller_id, CODE: pc.code,
     SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
     WANMODE: cfg.wanMode === "pppoe" ? "pppoe" : "dhcp", WANIF: cfg.wanInterface || "ether1",
-    WANUSER: cfg.wanUser || "", WANPASS: cfg.wanPass || "", ADMINMAC: cfg.adminMac || "", WDTICKS: String(Math.max(3, Math.round(Number(process.env.ROUTER_WATCHDOG_HOURS || 3) * 6))),
+    WANUSER: cfg.wanUser || "", WANPASS: cfg.wanPass || "", ADMINMAC: cfg.adminMac || "", STATUSURL: routerStatusUrl(), STATUSKEY: process.env.ROUTER_STATUS_KEY || DEFAULT_STATUS_KEY,
+    WDTICKS: String(Math.max(3, Math.round(Number(process.env.ROUTER_WATCHDOG_HOURS || 3) * 6))),
     HOSTS: [...hosts].filter((h) => /^[a-z0-9.-]+$/i.test(h) && h.includes(".")).join(","),
   };
   return readFileSync(SCRIPT_PATH, "utf8").replace(/__([A-Z]+)__/g, (m, k) => (k in vals ? ros(vals[k]) : m));

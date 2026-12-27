@@ -14,6 +14,19 @@ import { useResource, usePollingResource } from "./hooks.js";
 import { LANGUAGES } from "./i18n.js";
 import { dt } from "./dashboardI18n.js";
 
+function VerificationWarning() {
+  const v = useResource(() => http.get("/api/admin/verification-status"), []);
+  if (!v.data || (v.data.whatsapp && v.data.email)) return null;
+  return (
+    <div style={{ background: "#fff7ed", border: "1px solid #fdba74", borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13 }}>
+      <b>Reseller verification is partly off.</b>{" "}
+      {!v.data.whatsapp && <>WhatsApp codes need WhatsApp keys (WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID, or TERMII_API_KEY) in the hosting settings. </>}
+      {!v.data.email && <>Email codes need email settings (SMTP_HOST...). </>}
+      Until then resellers are not asked for that step.
+    </div>
+  );
+}
+
 // Only Super Admin can see a router's admin login or reset it remotely.
 function RouterOwnerTools({ routerId, online }) {
   const [pass, setPass] = useState(null);
@@ -415,6 +428,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       badges={{ support: openTickets, notifications: unreadNotifs, license: pendingLicensePayments, referrals: pendingReferralBonuses }}
       notifications={notifications.data} dashboardLang={dashboardLang}>
 
+      <VerificationWarning />
       {tab === "overview" && (
         <>
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
