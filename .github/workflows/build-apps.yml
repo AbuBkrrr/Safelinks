@@ -41,7 +41,7 @@ jobs:
           mkdir -p out
           cp installer/src-tauri/target/release/bundle/nsis/*.exe out/safelinks-installer.exe
       - uses: actions/upload-artifact@v4
-        with: { name: installer, path: out/safelinks-installer.exe }
+        with: { name: installer, path: out/safelinks-installer.exe, retention-days: 3 }
 
   desktop:
     name: Windows desktop app (Electron)
@@ -65,7 +65,7 @@ jobs:
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" SAFE_Links.iss
       - uses: actions/upload-artifact@v4
-        with: { name: desktop, path: desktop/Output/SAFE_Links-Setup.exe }
+        with: { name: desktop, path: desktop/Output/SAFE_Links-Setup.exe, retention-days: 3 }
 
   android:
     name: Android app (Capacitor)
@@ -87,7 +87,7 @@ jobs:
           ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../../safelinks-installer.apk
       - uses: actions/upload-artifact@v4
-        with: { name: android, path: safelinks-installer.apk }
+        with: { name: android, path: safelinks-installer.apk, retention-days: 3 }
 
   release:
     name: Publish latest release

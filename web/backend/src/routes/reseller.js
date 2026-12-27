@@ -213,7 +213,11 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const routers = [];
     for (const r of rows) {
       const pending = await db.prepare("SELECT COUNT(*) AS n FROM router_commands WHERE router_id = ? AND status = 'pending'").get(r.router_id);
+      const pcs = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY used_at DESC LIMIT 5").all(r.router_id);
+      let adminPass = null;
+      for (const pc of pcs) { try { const c = JSON.parse(pc.config || "{}"); if (c.adminPass) { adminPass = c.adminPass; break; } } catch (_) {} }
       routers.push({
+        adminPass,
         ...r,
         status: effectiveRouterStatus(r.last_check_in), // recomputed, not just the stored value — see router.js
         pendingCommands: Number(pending.n),
@@ -253,6 +257,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "ether1",
       adminMac: /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i.test(String(b.adminMac || "")) ? String(b.adminMac).toUpperCase() : "",
     };
+    if (b.reset === true) { const { routerAdminPassword } = await import("./growth.js"); config.reset = true; config.adminPass = routerAdminPassword(); }
     // The WiFi name the reseller typed is the one customers see on the portal too.
     if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, resellerId);
     const now = Date.now();

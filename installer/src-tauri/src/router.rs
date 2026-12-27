@@ -356,33 +356,21 @@ pub async fn installer_router_apply_config(
             return Ok(ApplyResult { ok: false, ssid, applied, failed, log });
         }
     };
-    log.push(format!("Setup code {} created. Configuring router...", code));
-    match exec_raw(&mut session, &command).await {
-        Ok(out) => {
-            if out.contains("STATUS OK") {
-                applied = 1;
-                log.push("SUCCESS: router configured, paired and serving the portal.".to_string());
-            } else {
-                failed = 1;
-                log.push("Setup did not report STATUS OK. Router output:".to_string());
-            }
-            let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-            let start = lines.len().saturating_sub(15);
-            for line in &lines[start..] {
-                log.push(line.trim().to_string());
-            }
-        }
-        Err(e) => {
-            // Enabling the hotspot can drop the SSH session near the end;
-            // the router finishes on its own and checks in within ~15s.
-            log.push(format!("Connection closed during setup ({}). The router continues on its own; check your dashboard in 30 seconds.", e));
-            applied = 1;
+    log.push(format!("Setup code {} created. Resetting the router and setting it up...", code));
+    // The reset drops this connection; that is expected.
+    let out = exec_raw(&mut session, &command).await.unwrap_or_else(|e| format!("(connection closed: {})", e));
+    let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
+    if out.contains("failure") && !out.contains("RESETTING") {
+        failed = 1;
+        log.push("The router could not download the setup. Is its internet cable in port 1 (ether1)?".to_string());
+        for line in out.lines().filter(|l| !l.trim().is_empty()).take(8) { log.push(line.trim().to_string()); }
+    } else {
+        log.push("Router is restarting with SafeLinks. Waiting for it to come online (up to 5 minutes)...".to_string());
+        match wait_for_pairing(&auth, &code, 300).await {
+            true => { applied = 1; log.push("SUCCESS: router configured, paired and serving the portal.".to_string()); }
+            false => { failed = 1; log.push("The router has not come online yet. Check its internet cable, then look at your dashboard in a few minutes.".to_string()); }
         }
     }
-
-    let _ = session
-        .disconnect(russh::Disconnect::ByApplication, "", "")
-        .await;
 
     Ok(ApplyResult {
         ok: failed == 0,
@@ -565,7 +553,7 @@ async fn request_setup_command(
     let resp = client
         .post(format!("{}/api/reseller/pairing-codes", backend_url()))
         .bearer_auth(auth_token)
-        .json(&serde_json::json!({ "ssid": ssid, "wifiPassword": wifi_password, "adminMac": admin_mac }))
+        .json(&serde_json::json!({ "ssid": ssid, "wifiPassword": wifi_password, "adminMac": admin_mac, "reset": true }))
         .send()
         .await
         .map_err(|e| format!("network: {}", e))?;
@@ -575,8 +563,30 @@ async fn request_setup_command(
         return Err(body.get("error").and_then(|v| v.as_str()).unwrap_or("request failed").to_string());
     }
     let code = body.get("code").and_then(|v| v.as_str()).ok_or("no code in response")?.to_string();
-    let command = body.get("command").and_then(|v| v.as_str()).ok_or("no command in response")?.to_string();
+    let url = body.get("setupUrl").and_then(|v| v.as_str()).ok_or("no setupUrl in response")?.to_string();
+    // Download the setup script to the router, wipe its old settings and run
+    // the script as the router starts up clean. Works the same on a new
+    // router and on one somebody configured before.
+    let command = format!(
+        ":local f \"safelinks-setup.rsc\"; :if ([:len [/file find name=\"flash\" type=\"directory\"]] > 0) do={{ :set f \"flash/safelinks-setup.rsc\" }}; /tool fetch url=\"{}\" dst-path=$f check-certificate=no; :delay 3s; :put \"SAFE_Links: RESETTING\"; /system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=$f",
+        url
+    );
     Ok((code, command))
+}
+
+/// Poll the dashboard until the router has used its setup code.
+async fn wait_for_pairing(auth_token: &str, code: &str, max_secs: u64) -> bool {
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(10)).build() { Ok(c) => c, Err(_) => return false };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(max_secs);
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        if let Ok(r) = client.get(format!("{}/api/reseller/pairing-codes/{}", backend_url(), code)).bearer_auth(auth_token).send().await {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if v.get("status").and_then(|s| s.as_str()) == Some("used") { return true; }
+            }
+        }
+    }
+    false
 }
 
 /// Backend base URL; SAFELINKS_API overrides it for staging/self-hosting.

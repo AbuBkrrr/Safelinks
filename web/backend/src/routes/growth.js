@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 // Reseller growth tools: earnings dashboard, automatic payouts, customer list
 // + broadcast, promo codes, happy hour / trial / loyalty / referral settings,
 // sales agents with commission, router reboot, message outbox.
@@ -220,6 +221,45 @@ export function registerGrowthRoutes(router) {
       .run(id("cmd"), r.router_id, "reboot", "{}", "pending", Date.now());
     json(res, 200, { ok: true, message: "Reboot queued; the router restarts on its next check-in (within 15s)." });
   });
+
+  // ---- routers: remote factory reset + fresh SafeLinks setup ----------------
+  // The router downloads a new setup script, wipes its configuration and runs
+  // the script on the way back up. It re-pairs as the same router (by its
+  // hardware id) and active customers' logins are pushed back to it.
+  router.post("/api/reseller/routers/:routerId/reconfigure", async (req, res, { params, body }) => {
+    const rid = reseller(req, res); if (!rid) return;
+    const r = await db.prepare("SELECT router_id, status FROM routers WHERE router_id = ? AND reseller_id = ?").get(params.routerId, rid);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    if (r.status !== "online") return json(res, 409, { error: "This router is offline. It must be online to receive the reset." });
+    const b = body || {};
+    if (b.wifiPassword && String(b.wifiPassword).length < 8) return json(res, 400, { error: "WiFi password must be at least 8 characters (or empty for an open network)" });
+    const last = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY created_at DESC LIMIT 1").get(r.router_id);
+    let prev = {};
+    try { prev = JSON.parse(last?.config || "{}"); } catch (_) {}
+    const rs = await db.prepare("SELECT ssid, company_name FROM resellers WHERE id = ?").get(rid);
+    const config = {
+      ...prev,
+      ssid: String(b.ssid || prev.ssid || rs?.ssid || rs?.company_name || "SafeLinks-WiFi").slice(0, 32),
+      wifiPassword: b.wifiPassword !== undefined ? String(b.wifiPassword).slice(0, 63) : (prev.wifiPassword || ""),
+      // A reset leaves the router's admin login with no password, and hotspot
+      // customers share its network, so the setup sets a fresh one.
+      reset: true, adminPass: routerAdminPassword(),
+    };
+    if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, rid);
+    const now = Date.now();
+    const code = crypto.randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
+    await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
+      .run(id("pc"), rid, code, "pending", now + 30 * 60000, now, JSON.stringify(config));
+    await db.prepare("DELETE FROM router_commands WHERE router_id = ? AND type = 'reconfigure' AND status = 'pending'").run(r.router_id);
+    await db.prepare("INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id("cmd"), r.router_id, "reconfigure", JSON.stringify({ username: code }), "pending", now);
+    json(res, 200, { ok: true, code, ssid: config.ssid, message: "Reset queued. The router wipes its settings, sets itself up again and shows Online in about 2-3 minutes." });
+  });
+}
+
+export function routerAdminPassword() {
+  const abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.randomBytes(12), (x) => abc[x % abc.length]).join("");
 }
 
 export { naira, queueForReseller };

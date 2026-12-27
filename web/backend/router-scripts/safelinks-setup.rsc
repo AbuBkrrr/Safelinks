@@ -19,8 +19,10 @@
 :global slWanPass "__WANPASS__"
 :global slAdminMac "__ADMINMAC__"
 :global slHosts "__HOSTS__"
+:local slAdminPass "__ADMINPASS__"
 :local lanIp "192.168.88.1"
 :log info "safelinks: setup start"
+:if ([:len $slAdminPass] > 0) do={ /user set [find name="admin"] password=$slAdminPass }
 
 # --- 1. WAN --------------------------------------------------------------
 :do { /interface bridge port remove [find interface=$slWanIf] } on-error={}
@@ -34,6 +36,24 @@
         /ip dhcp-client enable [find interface=$slWanIf]
     }
 }
+
+# Wait for the internet (after a reset this script runs at boot, before the
+# WAN has an address). Up to ~2 minutes.
+:local slApiHost [:pick $slApi ([:find $slApi "//"] + 2) [:len $slApi]]
+:if ([:typeof [:find $slApiHost ":"]] != "nil") do={ :set slApiHost [:pick $slApiHost 0 [:find $slApiHost ":"]] }
+:if ([:typeof [:find $slApiHost "/"]] != "nil") do={ :set slApiHost [:pick $slApiHost 0 [:find $slApiHost "/"]] }
+:local slOnline false
+:for i from=1 to=60 do={
+    :if (!$slOnline) do={
+        :if ([:len [/ip route find dst-address=0.0.0.0/0 active=yes]] > 0) do={
+            :do { :resolve $slApiHost; :set slOnline true } on-error={
+                :if ($slApiHost ~ "^[0-9.]+\$") do={ :set slOnline true }
+            }
+        }
+        :if (!$slOnline) do={ :delay 2s }
+    }
+}
+:if (!$slOnline) do={ :log warning "safelinks: no internet yet, continuing" }
 
 # --- 2. LAN bridge (reuse factory "bridge" so its IP + MAC survive) ------
 :if ([:len [/interface bridge find name="safelinks-bridge"]] = 0) do={
@@ -145,7 +165,7 @@
     :put ("Paired as " . $rid)
 }
 
-/system script add name="safelinks-checkin" policy=read,write,policy,test,reboot source={
+/system script add name="safelinks-checkin" policy=ftp,read,write,policy,test,reboot,sensitive source={
     :global slApi
     :global slRouterId
     :global slKey
@@ -157,6 +177,7 @@
         :set r ([/tool fetch url=($slApi . "/api/agent/checkin") http-method=post http-data=$auth check-certificate=no as-value output=user]->"data")
     } on-error={ :log warning "safelinks: check-in failed" }
     :local doReboot false
+    :local doReset ""
     :local pos 0
     :while ($pos < [:len $r]) do={
         :local nl [:find $r "\n" ($pos - 1)]
@@ -217,6 +238,7 @@
                     :do { [:parse (":foreach w in=[/interface wifi find] do={ /interface wifi set \$w configuration.ssid=\"" . $u . "\" }")] } on-error={}
                 }
                 :if ($t = "reboot") do={ :set doReboot true }
+                :if ($t = "reconfigure") do={ :set doReset $u }
             } on-error={ :set st "failed" }
             :do {
                 /tool fetch url=($slApi . "/api/agent/commands/" . $cid . "/ack") http-method=post http-data=($auth . "&status=" . $st) check-certificate=no output=none
@@ -235,12 +257,20 @@
     :do {
         /tool fetch url=($slApi . "/api/agent/report") http-method=post http-data=($auth . "&cpu=" . [/system resource get cpu-load] . "&ramUsed=" . $used . "&ramTotal=" . $tot . "&uptime=" . [/system resource get uptime] . "&sessions=" . $sess) check-certificate=no output=none
     } on-error={}
+    :if ([:len $doReset] > 0) do={
+        :log warning "safelinks: reset and reconfigure requested"
+        :local f "safelinks-setup.rsc"
+        :if ([:len [/file find name="flash" type="directory"]] > 0) do={ :set f "flash/safelinks-setup.rsc" }
+        /tool fetch url=($slApi . "/api/setup/" . $doReset . ".rsc") dst-path=$f check-certificate=no
+        :delay 3s
+        /system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=$f
+    }
     :if ($doReboot) do={ :log warning "safelinks: reboot requested"; :delay 2s; /system reboot }
 }
 
 :local paired false
 :do { /system script run safelinks-register; :set paired true } on-error={ :log error "safelinks: pairing failed" }
-/system scheduler add name="safelinks-checkin" interval=15s start-time=startup on-event="/system script run safelinks-checkin" policy=read,write,policy,test,reboot
+/system scheduler add name="safelinks-checkin" interval=15s start-time=startup on-event="/system script run safelinks-checkin" policy=ftp,read,write,policy,test,reboot,sensitive
 :do { /system script run safelinks-checkin } on-error={}
 :if ($paired) do={ :put "SAFE_Links: STATUS OK" } else={ :put "SAFE_Links: STATUS PAIRING-FAILED (hotspot configured; check internet and pairing code)" }
 :log info "safelinks: setup done"
