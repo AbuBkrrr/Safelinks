@@ -8,7 +8,10 @@ const UNIT_MS = {
 const ALIAS = { daily: [1, "day"], weekly: [1, "week"], monthly: [1, "month"], yearly: [1, "year"], annually: [1, "year"], hourly: [1, "hour"] };
 
 function unitMs(u) {
-  const k = String(u || "day").toLowerCase().replace(/s$/, "").replace(/^(min|mins)$/, "minute").replace(/^(hr|hrs)$/, "hour");
+  const SHORT = { m: "minute", min: "minute", mn: "minute", h: "hour", hr: "hour", d: "day", w: "week", wk: "week", mo: "month", mth: "month", y: "year", yr: "year" };
+  let k = String(u || "day").toLowerCase().trim();
+  k = SHORT[k] || k.replace(/s$/, "");
+  k = SHORT[k] || k;
   return UNIT_MS[k] || UNIT_MS.day;
 }
 
@@ -25,5 +28,7 @@ export function planDurationMs(plan, fallbackDays = 30) {
 // RouterOS limit-uptime string, e.g. "1d", "7d", "12h".
 export function planUptime(plan) {
   const ms = planDurationMs(plan);
-  return ms % 86400e3 === 0 ? `${ms / 86400e3}d` : `${Math.max(1, Math.round(ms / 3600e3))}h`;
+  if (ms % 86400e3 === 0) return `${ms / 86400e3}d`;
+  if (ms % 3600e3 === 0) return `${ms / 3600e3}h`;
+  return `${Math.max(1, Math.round(ms / 60e3))}m`;
 }

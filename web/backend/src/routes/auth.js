@@ -127,6 +127,17 @@ async function startingStanding(now) {
   return days > 0 ? { status: "trial", expiry: now + days * 86400000 } : { status: "pending", expiry: now };
 }
 
+const PHONE_CURRENCY = [["234", "NGN"], ["254", "KES"], ["233", "GHS"], ["256", "UGX"], ["255", "TZS"], ["250", "RWF"], ["260", "ZMW"],
+  ["237", "XAF"], ["241", "XAF"], ["221", "XOF"], ["225", "XOF"], ["229", "XOF"], ["228", "XOF"], ["223", "XOF"], ["226", "XOF"], ["227", "XOF"],
+  ["212", "MAD"], ["27", "ZAR"], ["20", "EGP"], ["44", "GBP"]];
+function currencyForPhone(phone) {
+  let d = String(phone || "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (/^0[789]\d{9}$/.test(d)) return "NGN"; // local Nigerian format 080...
+  const hit = PHONE_CURRENCY.find(([cc]) => d.startsWith(cc));
+  return hit ? hit[1] : null;
+}
+
 export function registerAuthRoutes(router) {
   // POST /api/auth/login — checks super_admins first, then resellers.
   router.post("/api/auth/login", async (req, res, { body }) => {
@@ -246,6 +257,9 @@ export function registerAuthRoutes(router) {
         securityQuestion.trim(), hashAnswer(securityAnswer),
         referralCode, referrer?.id || null, false, now
       );
+    // Price in the reseller's own money: a +234 number means naira, etc.
+    const cur = currencyForPhone(phoneDigits);
+    if (cur) await db.prepare("UPDATE resellers SET currency = ? WHERE id = ?").run(cur, resellerId);
     if (body.mkt && typeof body.mkt === "object") {
       const ms = String(body.mkt.slug || "").slice(0, 64), md = String(body.mkt.deviceKey || "").slice(0, 80);
       await db.prepare("UPDATE resellers SET mkt_slug = ?, mkt_device_key = ? WHERE id = ?").run(ms, md || null, resellerId);

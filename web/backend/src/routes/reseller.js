@@ -92,21 +92,24 @@ export function registerResellerRoutes(router) {
   // --- Vouchers ---
   router.post("/api/reseller/vouchers/generate", async (req, res, { body }) => {
   const resellerId = requireReseller(req, res); if (!resellerId) return;
-  const { count, planId } = body;
+  const { planId } = body;
+  const count = Math.floor(Number(body.count));
   if (!count || !planId) return json(res, 400, { error: "count and planId required" });
-  const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(planId);
+  if (count < 1 || count > 500) return json(res, 400, { error: "You can generate 1 to 500 vouchers at a time" });
+  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(planId, resellerId);
   if (!plan) return json(res, 404, { error: "Plan not found" });
   const now = Date.now();
-  const expiresAt = now + planDurationMs(plan);
+  // Shelf life for unsold printed vouchers; the plan's own time starts at first login.
+  const expiresAt = now + 180 * 86400e3;
   const vouchers = [];
   for (let i = 0; i < count; i++) {
     const username = `v-${Math.random().toString(36).substring(2, 6)}${Math.floor(1000 + Math.random() * 9000)}`;
     const password = "";  // single-code vouchers (no password)
     const vId = id("v");
-    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at,starts_on_use) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)`)
       .run(vId, resellerId, username, password, "Generated", null, null, null, planId, "active", now, expiresAt);
-    
-    await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: expiresAt, plan_id: planId }, plan);
+
+    await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: expiresAt, plan_id: planId, starts_on_use: 1 }, plan);
     vouchers.push({ id: vId, username, password, plan_id: planId, expires_at: expiresAt });
   }
   json(res, 200, { count: vouchers.length, vouchers });
@@ -250,6 +253,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "ether1",
       adminMac: /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i.test(String(b.adminMac || "")) ? String(b.adminMac).toUpperCase() : "",
     };
+    // The WiFi name the reseller typed is the one customers see on the portal too.
+    if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, resellerId);
     const now = Date.now();
     const code = genCode(6).toUpperCase();
     const ttl = 60 * 60000;

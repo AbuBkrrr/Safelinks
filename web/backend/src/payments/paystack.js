@@ -3,6 +3,7 @@
 // Uses only Node built-in https — no SDK dependency.
 
 import https from "node:https";
+import http from "node:http";
 import crypto from "node:crypto";
 
 const SECRET_KEY = () => process.env.PAYSTACK_SECRET_KEY || "";
@@ -14,10 +15,12 @@ export function isEnabled() {
 function paystackRequest(method, path, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
-    const req = https.request(
+    // PAYSTACK_API_URL is for test labs only (a mock Paystack); live uses api.paystack.co.
+    const base = new URL(process.env.PAYSTACK_API_URL || "https://api.paystack.co");
+    const req = (base.protocol === "http:" ? http : https).request(
       {
-        hostname: "api.paystack.co",
-        port: 443,
+        hostname: base.hostname,
+        port: base.port || (base.protocol === "http:" ? 80 : 443),
         path,
         method,
         headers: {

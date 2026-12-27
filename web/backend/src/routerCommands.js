@@ -14,7 +14,9 @@ export function userPayload(voucher, plan) {
   // limit-uptime is a router-side backstop; wall-clock expiry is enforced by
   // the backend sweep (jobs.sweepVoucherExpiry), which disables the user.
   const msLeft = Math.max(60_000, Number(voucher.expires_at || 0) - Date.now());
-  const uptime = voucher.expires_at ? `${Math.ceil(msLeft / 60_000)}m` : planUptime(plan);
+  // A printed voucher nobody has used yet gets the plan's full time.
+  const unstarted = Number(voucher.starts_on_use) === 1 && !voucher.first_used_at;
+  const uptime = voucher.expires_at && !unstarted ? `${Math.ceil(msLeft / 60_000)}m` : planUptime(plan);
   return {
     username: voucher.username,
     password: voucher.password || voucher.username,

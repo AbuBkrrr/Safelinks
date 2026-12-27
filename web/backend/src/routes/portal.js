@@ -67,6 +67,23 @@ async function prepareCheckout(resellerId, b, method) {
   return out;
 }
 
+// After paying, send the customer back to their WiFi page (with the router's
+// login link and the page they were opening), so the portal can sign the
+// device in. Only our own portal URLs are accepted.
+function portalReturnUrl(returnUrl, resellerId) {
+  const app = (process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "");
+  try {
+    const u = new URL(String(returnUrl || ""));
+    const a = new URL(app);
+    const sameHost = u.host === a.host || u.host.replace(/^www\./, "") === a.host.replace(/^www\./, "");
+    if (sameHost && u.pathname.startsWith(`/portal/${resellerId}`)) {
+      u.searchParams.set("paid", "1");
+      return u.toString();
+    }
+  } catch (_) {}
+  return `${app}/payment-callback`;
+}
+
 export function registerPortalRoutes(router) {
   // GET /api/portal/:resellerId/info â€” branding + where to pay
   router.get("/api/portal/:resellerId/info", async (req, res, { params }) => {
@@ -124,7 +141,9 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       ).get(sess && sess.username ? sess.username : "", mac, rid);
       if (v) {
         const now = Date.now();
-        const expired = v.expires_at && Number(v.expires_at) < now;
+        // Under a minute left counts as ended: the router cuts on its own
+        // clock, so the customer can reach this page a few seconds early.
+        const expired = v.expires_at && Number(v.expires_at) - now < 60_000;
         if (v.status === "suspended") status = "suspended";
         else if (expired) status = "expired";
         else if (v.status === "active") status = "active";
@@ -371,7 +390,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     try {
       const init = await initiateProviderPayment(provider, {
         amountMajor: ck.amount, currency: rrow.currency || "NGN", email: ck.email, reference: ck.reference,
-        callbackUrl: `${(process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "")}/payment-callback`,
+        callbackUrl: portalReturnUrl(body?.returnUrl, resellerId),
         subaccount: provider === "paystack" ? rrow.paystack_subaccount || undefined : undefined,
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
       });

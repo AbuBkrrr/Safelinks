@@ -29,6 +29,19 @@ import { t } from "./i18n.js";
  * - Professional typography & spacing
  */
 
+// "2 min", "1 hour", "30 days" from a plan's length fields.
+function planLength(p) {
+  const v = Number(p?.duration_value);
+  if (v > 0) {
+    const u = String(p.duration_unit || "day").replace(/s$/, "");
+    const word = u === "minute" ? "min" : u;
+    return `${v} ${word}${v > 1 && word !== "min" ? "s" : ""}`;
+  }
+  const m = String(p?.duration || "").match(/^(\d+)\s*(m|min|h|d|w)$/i);
+  if (m) { const n = Number(m[1]); const w = { m: "min", min: "min", h: "hour", d: "day", w: "week" }[m[2].toLowerCase()]; return `${n} ${w}${n > 1 && w !== "min" ? "s" : ""}`; }
+  return p?.duration || "";
+}
+
 export default function CaptivePortal({ resellerId, notify, onExit }) {
   const info = useResource(() => api.portalInfo(resellerId), [resellerId]);
   const plansRes = useResource(() => api.portalPlans(resellerId), [resellerId], (r) => r.plans);
@@ -416,6 +429,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
           promoCode: promo, referralCode: referral, renewToken,
           clientMac,
           clientIp,
+          returnUrl: window.location.href,
         }),
       });
 
@@ -428,6 +442,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
       try {
         localStorage.setItem("safelinks_pending_id", j.pendingActivationId);
         localStorage.setItem("safelinks_reseller_id", resellerId);
+        localStorage.setItem("safelinks_portal_url", window.location.href);
       } catch (_) {}
 
       window.location.href = j.checkoutUrl;
@@ -710,7 +725,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                     <div>
                       <div style={{ fontWeight: 700, fontSize: 14, color: T.ink }}>{p.name}</div>
                       <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>
-                        {p.device_limit} devices · {p.bandwidth} Mbps · {p.duration}
+                        {p.device_limit} {Number(p.device_limit) === 1 ? "device" : "devices"} · {p.bandwidth} Mbps · {planLength(p)}
                       </div>
                     </div>
                     <div style={{ fontWeight: 700, fontSize: 16, color: reseller.color || T.primary, whiteSpace: "nowrap", marginLeft: 8 }}>
@@ -729,7 +744,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                 {selectedPlan.name}
               </div>
               <div style={{ fontSize: 12, color: T.sub, marginBottom: 16 }}>
-                {formatMoney(selectedPlan.price, cur)} for {selectedPlan.duration}
+                {formatMoney(selectedPlan.price, cur)} for {planLength(selectedPlan)}
               </div>
               <Field label="Full Name"><input style={inputStyle} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="John Doe" /></Field>
               <Field label="Email (optional)"><input style={inputStyle} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="john@example.com" /></Field>
@@ -883,6 +898,9 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               </div>
               <Btn onClick={() => { setIsExpired(false); setStep("plans"); }} style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}>
                 Renew Subscription
+              </Btn>
+              <Btn variant="outline" onClick={() => { setIsExpired(false); setStep("connect"); }} style={{ width: "100%", justifyContent: "center", padding: "10px 0", marginTop: 10 }}>
+                I have a voucher
               </Btn>
             </div>
           )}

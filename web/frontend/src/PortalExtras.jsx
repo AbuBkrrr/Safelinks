@@ -42,7 +42,8 @@ export function UsageCard({ resellerId, clientMac, color, onRenew }) {
     const t = setInterval(load, 30000);
     return () => { stop = true; clearInterval(t); };
   }, [resellerId, clientMac]);
-  if (!u?.active) return null;
+  // Hide in the last minute: the router may already have ended the session.
+  if (!u?.active || Number(u.usage?.expiresAt) - Date.now() < 60000) return null;
   const x = u.usage, now = Date.now();
   const timePct = ((x.expiresAt - now) / Math.max(1, x.expiresAt - x.startedAt)) * 100;
   const dataPct = x.dataLimitMb ? 100 - (x.bytesUsed / (x.dataLimitMb * 1048576)) * 100 : null;

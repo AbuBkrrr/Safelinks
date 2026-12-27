@@ -4,6 +4,7 @@ import { hashPassword, verifyPassword } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
 import { sweepVoucherExpiry } from "../jobs.js";
 import { queueVoucherOnRouters, commandLine } from "../routerCommands.js";
+import { planDurationMs } from "../planDuration.js";
 
 // ─── Numeric coercion for RouterOS values ──────────────────────
 // RouterOS returns uptime as "1w2d3h4m5s" and cpu-load possibly as
@@ -397,6 +398,12 @@ export function registerAgentRoutes(router) {
       const used = num(s.userTotal) + num(s.bytesIn) + num(s.bytesOut);
       await db.prepare("UPDATE vouchers SET bytes_used = GREATEST(COALESCE(bytes_used,0), ?), router_id = COALESCE(router_id, ?) WHERE username = ? AND reseller_id = ?")
         .run(used, router_id, s.username, rt.reseller_id);
+      // First login on a printed voucher: its plan time starts now.
+      const fresh = await db.prepare("SELECT v.id, p.* FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(s.username, rt.reseller_id);
+      if (fresh) {
+        await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
+          .run(now, now + planDurationMs(fresh), s.username, rt.reseller_id);
+      }
     }
     return ok(res, ["report accepted", "metrics=" + (metrics ? "yes" : "no"), "sessions=" + (Array.isArray(sessions) ? sessions.length : 0)]);
   });

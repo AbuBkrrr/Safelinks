@@ -662,6 +662,9 @@ ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS source TEXT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS reminded_at BIGINT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS redeemed_at BIGINT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS router_id TEXT;
+-- Printed / bulk vouchers: the plan's clock starts at first login, not when printed.
+ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS starts_on_use INTEGER DEFAULT 0;
+ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS first_used_at BIGINT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS customer_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS promo_code TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS discount REAL;
