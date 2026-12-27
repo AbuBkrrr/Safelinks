@@ -255,7 +255,7 @@ export default function ResellerApp({ session, onExit, notify }) {
     if (!list.length) return;
     const rid = session?.user?.id || session?.user?.resellerId || "";
     const cards = list.map(function(v) {
-      var url = "https://www.safelinks.name.ng/portal/" + encodeURIComponent(rid) + "?voucher=" + encodeURIComponent(v.username);
+      var url = "https://safelinks.com.ng/portal/" + encodeURIComponent(rid) + "?voucher=" + encodeURIComponent(v.username);
       var qr = "https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=" + encodeURIComponent(url);
       var pi = (plans.data || []).find(function(p) { return p.id === v.plan_id; });
       var pname = pi ? pi.name : 'Standard';
@@ -757,7 +757,7 @@ export default function ResellerApp({ session, onExit, notify }) {
                   <div key={v.id} style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6 }}>
                     <span style={{ fontWeight: 600 }}>{v.username}</span>
                     <button
-                      onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent('https://www.safelinks.name.ng/portal/' + encodeURIComponent(session?.user?.id || '') + '?voucher=' + v.username), '_blank')}
+                      onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent('https://safelinks.com.ng/portal/' + encodeURIComponent(session?.user?.id || '') + '?voucher=' + v.username), '_blank')}
                       style={{ background: 'none', border: '1px solid #cbd5e1', borderRadius: 4, cursor: 'pointer', padding: '2px 8px', fontSize: 11 }}
                     >
                       QR
@@ -811,7 +811,7 @@ export default function ResellerApp({ session, onExit, notify }) {
                           ) : v.status === "paused" ? (
                             <Btn size="sm" variant="soft" tone={T.success} onClick={() => setVoucherStatus(v.id, "active")}><Play size={11} /></Btn>
                           ) : null}
-                          <Btn size="sm" variant="ghost" onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent('https://www.safelinks.name.ng/portal/' + (session?.user?.id || '') + '?voucher=' + v.username), '_blank')}>QR</Btn>
+                          <Btn size="sm" variant="ghost" onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent('https://safelinks.com.ng/portal/' + (session?.user?.id || '') + '?voucher=' + v.username), '_blank')}>QR</Btn>
                           <Btn size="sm" variant="ghost" tone={T.danger} onClick={() => deleteVoucher(v.id)}><Trash2 size={12} /></Btn>
                         </div>
                       </td>

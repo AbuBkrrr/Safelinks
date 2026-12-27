@@ -128,7 +128,7 @@ export function registerRadiusRoutes(router) {
 
       // Stage 1: return a template. Real WG server address + public key
       // come from a config env once the VPS is deployed.
-      const wgServer = process.env.WG_SERVER_ADDR || "vps.safelinks.name.ng:51820";
+      const wgServer = process.env.WG_SERVER_ADDR || "vps.safelinks.com.ng:51820";
       const wgServerPub = process.env.WG_SERVER_PUBKEY || "<not-configured>";
       const wgPeerIp = `10.99.0.${100 + (parseInt(routerRow.id.replace(/\D/g, "").slice(-4) || "0", 10) % 150)}`;
 

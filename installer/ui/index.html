@@ -114,7 +114,7 @@
   <div id="s-login" class="screen">
     <div class="login-card">
       <h2>Sign in to SAFE_Links</h2>
-      <div class="sub">Use the reseller account you created at safelinks.name.ng</div>
+      <div class="sub">Use the reseller account you created at safelinks.com.ng</div>
       <div class="section">
         <button id="btn-google" class="google" style="width:100%;">
           <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
@@ -276,7 +276,7 @@ const { invoke } = window.__TAURI__.core;
     __pollTimer = setInterval(async () => {
       const auth = localStorage.getItem('auth_token');
       if (!auth) return;
-      const base = 'https://safelinks.name.ng';
+      const base = 'https://safelinks.com.ng';
       try {
         const res = await fetch(base + '/api/reseller/commands', { headers: { Authorization: 'Bearer ' + auth }});
         if (res.ok) {
@@ -374,7 +374,7 @@ function renderSession(sess) {
     var tok = localStorage.getItem('auth_token') || '';
     var frame = document.getElementById('dashboard-frame');
     if (frame) {
-      frame.src = 'https://www.safelinks.name.ng/?token=' + encodeURIComponent(tok);
+      frame.src = 'https://safelinks.com.ng/?token=' + encodeURIComponent(tok);
     }
   } catch (e) { console.warn('iframe load failed', e); }
   
@@ -727,7 +727,7 @@ document.getElementById('cfg-apply').onclick = async function() {
   try {
     var auth = localStorage.getItem('auth_token') || '';
     cfgSetStatus('Generating pairing code...', '#fbbf24');
-    var codeRes = await fetch('https://safelinks.name.ng/api/reseller/pairing-codes', {
+    var codeRes = await fetch('https://safelinks.com.ng/api/reseller/pairing-codes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + auth },
       body: '{}'
@@ -788,14 +788,14 @@ document.getElementById('btn-signup').onclick = async () => {
     var tok = localStorage.getItem('auth_token') || '';
     var frame = document.getElementById('dashboard-frame');
     if (frame) {
-      frame.src = 'https://www.safelinks.name.ng/?token=' + encodeURIComponent(tok);
+      frame.src = 'https://safelinks.com.ng/?token=' + encodeURIComponent(tok);
     }
     show('dashboard');
   };
   var b2 = document.getElementById('btn-success-portal');
   if (b2) b2.onclick = function () {
     var rid = localStorage.getItem('reseller_id') || '';
-    var u = 'https://www.safelinks.name.ng/portal/' + encodeURIComponent(rid);
+    var u = 'https://safelinks.com.ng/portal/' + encodeURIComponent(rid);
     try {
       // Use Tauri shell plugin to open the system browser safely
       if (window.__TAURI__ && window.__TAURI__.shell) {
@@ -888,7 +888,7 @@ async function _optBSaveSetupFile() {
 window.addEventListener('message', function(ev) {
   console.log('[shell] Message received from:', ev.origin, ev.data);
   // SECURITY: Only accept messages from our dashboard
-  if (!ev.origin.includes('safelinks.name.ng') && !ev.origin.includes('localhost')) {
+  if (!ev.origin.includes('safelinks.com.ng') && !ev.origin.includes('localhost')) {
     console.warn('[shell] Blocked message from untrusted origin:', ev.origin);
     return;
   }

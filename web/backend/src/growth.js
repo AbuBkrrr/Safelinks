@@ -10,7 +10,7 @@ import { normalizePhone, sendMessage, naira } from "./notify.js";
 const TZ_OFFSET_H = Number(process.env.BUSINESS_TZ_OFFSET ?? 1); // Africa/Lagos
 export const localHour = (t = Date.now()) => new Date(t + TZ_OFFSET_H * 3600e3).getUTCHours();
 export const localDay = (t = Date.now()) => new Date(t + TZ_OFFSET_H * 3600e3).toISOString().slice(0, 10);
-const appUrl = () => (process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "");
+const appUrl = () => (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
 const randCode = (n) => crypto.randomBytes(n).toString("hex").toUpperCase().slice(0, n);
 
 // ---------- pricing -----------------------------------------------------

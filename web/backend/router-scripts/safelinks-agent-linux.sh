@@ -54,7 +54,7 @@
 
 set -eu
 
-SAFELINKS_API_URL="https://safelinks.name.ng"
+SAFELINKS_API_URL="https://safelinks.com.ng"
 CRED_FILE="/etc/SAFELINKS/credentials"
 
 log() { echo "[SAFELINKS-agent] $*" >&2; }

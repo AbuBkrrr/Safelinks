@@ -11,8 +11,8 @@ hosting, SAFE_Links runs on your VPS: `bash deploy/vps-setup-env.sh` once, then 
 | `JWT_SECRET` | yes | Signs logins (long random string) |
 | `SUPER_ADMIN_EMAIL` | yes | Your super-admin login email |
 | `SUPER_ADMIN_PASSWORD` | yes | Its password (10+ characters). Applied on every start; also removes the demo `admin@safelinks.io` account |
-| `APP_URL` | yes | Public site URL, e.g. `https://www.safelinks.name.ng`. Captive portal and renew links use it |
-| `PUBLIC_API_URL` | yes | Public backend URL routers download their setup from, e.g. `https://api.safelinks.name.ng` |
+| `APP_URL` | yes | Public site URL, e.g. `https://safelinks.com.ng`. Captive portal and renew links use it |
+| `PUBLIC_API_URL` | yes | Public backend URL routers download their setup from, e.g. `https://api.safelinks.com.ng` |
 | `PAYSTACK_SECRET_KEY` | yes (NG) | Card, USSD and Instant Transfer payments; reseller payouts |
 | `PLATFORM_FEE_PCT` | no (5) | Your cut of every customer payment when a reseller has payouts on |
 | `TERMII_API_KEY` | recommended | Sends SMS/WhatsApp: reminders, OTP, receipts, alerts, broadcasts |

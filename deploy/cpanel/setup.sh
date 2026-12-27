@@ -9,7 +9,7 @@
 # filled straight from the VPS instead; see README.txt.)
 set -uo pipefail
 cd "$(dirname "$0")"
-DOMAIN_DEFAULT="safelinks.name.ng"
+DOMAIN_DEFAULT="safelinks.com.ng"
 
 ask() { local p="$1" d="${2:-}" v; read -r -p "$p${d:+ [$d]}: " v; echo "${v:-$d}"; }
 asks() { local p="$1" v; read -r -s -p "$p: " v; echo >&2; echo "$v"; }

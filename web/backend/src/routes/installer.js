@@ -130,7 +130,7 @@ export function registerInstallerRoutes(router) {
     const amount = row ? Number(row.price) : Number(plan.price);
 
     const reference = makeLicReference();
-    const callbackUrl = `${process.env.APP_URL || "https://www.safelinks.name.ng"}/payment-callback`;
+    const callbackUrl = `${process.env.APP_URL || "https://safelinks.com.ng"}/payment-callback`;
 
     // Pre-create the payments row so the webhook can reconcile it.
     await db.prepare(`
@@ -206,7 +206,7 @@ router.post("/api/installer/rsc-publish", async (req, res, { body }) => {
   const token = randomBytes(24).toString("hex");
   RSC_CACHE.set(token, { content, expiresAt: Date.now() + RSC_TTL_MS });
 
-  const base = process.env.BACKEND_URL || "https://safelinks.name.ng";
+  const base = process.env.BACKEND_URL || "https://safelinks.com.ng";
   const url = base + "/api/installer/rsc-download/" + token;
   return json(res, 200, { url, token, expiresInSec: RSC_TTL_MS / 1000 });
 });

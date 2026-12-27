@@ -22,7 +22,7 @@ async function validateLicense(licenseKey) {
       fingerprint: getHardwareFingerprint(),
     });
 
-    const url = new URL(process.env.LICENSE_SERVER_URL || "https://safelinks.name.ng");
+    const url = new URL(process.env.LICENSE_SERVER_URL || "https://safelinks.com.ng");
     const req = https.request(
       {
         hostname: url.hostname,

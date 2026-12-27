@@ -144,7 +144,7 @@ export function registerPaymentRoutes(router) {
     }
 
     const reference = suppliedRef || makeReference(purpose === "license" ? "LIC" : "VOU");
-    const callbackUrl = `${process.env.APP_URL || "https://www.safelinks.name.ng"}/payment-callback`;
+    const callbackUrl = `${process.env.APP_URL || "https://safelinks.com.ng"}/payment-callback`;
 
     // Pre-create a pending payment row so webhooks can match it.
     await db.prepare(

@@ -42,7 +42,7 @@ function normalizeEmailForSelfReferralCheck(email) {
 }
 
 // === CONFIG: Email verification + Google OAuth =============================
-const APP_URL = process.env.APP_URL || "https://www.safelinks.name.ng";
+const APP_URL = process.env.APP_URL || "https://safelinks.com.ng";
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 

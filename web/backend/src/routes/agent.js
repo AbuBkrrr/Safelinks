@@ -74,7 +74,7 @@ export function registerAgentRoutes(router) {
     const html = `<html><head><title>SAFE_Links</title><script>(function(){var m='$(mac)',i='$(ip)',o='$(link-orig)',u='$(username)',e='$(error)';if(!o||o.length<3)o='http://budgetpro.com.ng/';var rid='$(reseller_id)';
     if(e.length>0){ document.body.innerHTML='<h3>Login failed: '+e+'</h3>'; }
     else if(u.length>0){ document.body.innerHTML='<h3>Logging you in...</h3>'; }
-    else { location.replace('https://www.safelinks.name.ng/portal/'+rid+'?mac='+encodeURIComponent(m)+'&ip='+encodeURIComponent(i)+'&dst='+encodeURIComponent(o)); }
+    else { location.replace('https://safelinks.com.ng/portal/'+rid+'?mac='+encodeURIComponent(m)+'&ip='+encodeURIComponent(i)+'&dst='+encodeURIComponent(o)); }
     })();</script></head><body style='background:#0f172a;color:#e2e8f0;font-family:sans-serif;text-align:center;padding:40px'><p style='font-size:14px'>Redirecting...</p></body></html>`;
     text(res, 200, html.replace('$(reseller_id)', req.query.rid || 'unknown'));
   });
@@ -127,7 +127,7 @@ export function registerAgentRoutes(router) {
       const cmds = await db.prepare(
         "SELECT id, type, payload FROM router_commands WHERE router_id IN (?, ?) AND status = 'pending' ORDER BY created_at ASC LIMIT 20"
       ).all(routerRow.router_id, routerRow.id);
-      const base = process.env.APP_URL || "https://www.safelinks.name.ng";
+      const base = process.env.APP_URL || "https://safelinks.com.ng";
       const lines = [];
       // Voucher expiry (mark + queue cut-off) lives in jobs.js sweepVoucherExpiry.
 

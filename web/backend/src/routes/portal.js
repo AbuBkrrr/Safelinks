@@ -71,7 +71,7 @@ async function prepareCheckout(resellerId, b, method) {
 // login link and the page they were opening), so the portal can sign the
 // device in. Only our own portal URLs are accepted.
 function portalReturnUrl(returnUrl, resellerId) {
-  const app = (process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "");
+  const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
   try {
     const u = new URL(String(returnUrl || ""));
     const a = new URL(app);

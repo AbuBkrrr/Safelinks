@@ -39,7 +39,7 @@ const {
 // before building. See README.md.
 // ---------------------------------------------------------------------
 // Backend that serves the router setup script; SAFELINKS_API overrides it.
-const SERVER_URL = process.env.SAFELINKS_API || "https://safelinks.name.ng";
+const SERVER_URL = process.env.SAFELINKS_API || "https://safelinks.com.ng";
 
 const ALLOWED_ORIGIN = (() => {
   try {

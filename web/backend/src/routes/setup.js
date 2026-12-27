@@ -30,7 +30,7 @@ export function apiBase(req) {
   return `${proto}://${req.headers.host}`;
 }
 export function portalBase() {
-  return (process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "");
+  return (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
 }
 
 export function setupCommand(apiUrl, code) {

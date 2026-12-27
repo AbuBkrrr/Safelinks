@@ -9,7 +9,7 @@ use russh_keys::key::PublicKey;
 use serde::Serialize;
 
 
-const SL_BACKEND: &str = "https://safelinks.name.ng";
+const SL_BACKEND: &str = "https://safelinks.com.ng";
 
 struct AcceptAllKeys;
 
@@ -437,7 +437,7 @@ async fn build_status(session: &mut Handle<AcceptAllKeys>) -> RouterStatus {
 
     let wg_out = exec(session, "/ip hotspot walled-garden print").await.unwrap_or_default();
     let wg_count = count_ros_entries(&wg_out);
-    let has_safelinks = wg_out.contains("safelinks.name.ng");
+    let has_safelinks = wg_out.contains("safelinks.com.ng");
     let has_backend = wg_out.contains("backend-services-production");
     checks.push(StatusCheck {
         label: "Walled garden".into(),
