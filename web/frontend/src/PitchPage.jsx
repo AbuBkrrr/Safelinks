@@ -31,6 +31,11 @@ const TX = {
     steps: ["Fungua akaunti (dakika 2, bila kadi)", "Bandika mstari mmoja kwenye router: hotspot, WiFi na malipo vinawekwa", "Wateja wanaunganisha, wanalipa na kutumia. Unalipwa siku hiyo hiyo"],
     feats: [["Malipo ya papo hapo", "Uhamisho, kadi na USSD. Mteja yuko mtandaoni sekunde chache baada ya kulipa."], ["Malipo siku hiyo hiyo", "Sehemu yako huingia benki kwako moja kwa moja."], ["Router yoyote ya MikroTik", "Mstari mmoja huweka hotspot, WiFi, kasi na vifaa kwa kila kifurushi."], ["Kukua bila juhudi", "Vikumbusho, usasishaji wa moja kwa moja, majaribio ya bure, rufaa."], ["Ona mapato yako", "Mapato ya kila siku kwenye WhatsApp, kwa kifurushi, saa na router."], ["Chapa yako", "Jina lako, rangi na bei kwenye kila skrini ya mteja."]],
     price: "Leseni rahisi ya mwezi", per: "/mwezi", clients: "wateja", form: "Wasiliana nasi", name: "Jina lako", phone: "Simu / WhatsApp", email: "Barua pepe", company: "Biashara (hiari)", msg: "Utauza WiFi wapi? (hiari)", send: "Tuma", sent: "Asante! Tutawasiliana nawe hivi karibuni.", trust: "Kwa mikahawa, hosteli, makazi, shule, makanisa na ofisi.", footer: "SAFE_Links na A I Brains Ventures" },
+  ha: { tag: "Kasuwancin WiFi naka, cikin kwana ɗaya", h1: "Sayar da intanet da sunan kamfaninka", sub: "Mayar da kowace na'urar MikroTik ta zama hotspot na WiFi mai biya. Kwastomomi suna biya ta transfer, kati ko USSD kuma su shiga intanet nan take; kuɗin yana shiga asusun bankinka kai tsaye.",
+    cta: "Fara gwaji kyauta na kwana {n}", join: "Buɗe asusunka", demo: "Nemi a nuna maka", how: "Yadda yake aiki",
+    steps: ["Buɗe asusunka (minti 2, babu kati)", "Liƙa layi ɗaya a cikin na'urarka: hotspot, WiFi da biyan kuɗi duk za a saita maka", "Kwastomomi suna haɗawa, su biya, su yi amfani. Kuɗinka yana zuwa a ranar"],
+    feats: [["Biyan kuɗi nan take", "Transfer, kati da USSD. Kwastoma yana kan intanet daƙiƙu kaɗan bayan ya biya."], ["Kuɗi a rana ɗaya", "Kasonka yana shiga asusun bankinka kai tsaye."], ["Kowace na'urar MikroTik", "Layi ɗaya yana saita hotspot, WiFi, saurin intanet da yawan na'urori na kowane tsari."], ["Ƙaruwa ba tare da wahala ba", "Tunatarwa, sabuntawa ta atomatik, gwaji kyauta, da tura abokai."], ["Ka ga kuɗin shigarka", "Rahoton kuɗin shiga na kullum a WhatsApp, ta tsari, lokaci da na'ura."], ["Sunanka a kai", "Sunanka, launukanka da farashinka a kowane shafi da kwastoma zai gani."]],
+    price: "Lasisin wata-wata mai sauƙi", per: "/wata", clients: "kwastomomi", form: "Yi magana da mu", name: "Sunanka", phone: "Waya / WhatsApp", email: "Imel", company: "Sunan kasuwanci (zaɓi)", msg: "A ina za ka sayar da WiFi? (zaɓi)", send: "Aika", sent: "Mun gode! Za mu tuntuɓe ka nan ba da jimawa ba.", trust: "Don shaguna, kasuwanni, gidajen ɗalibai, unguwanni, makarantu, masallatai da ofisoshi.", footer: "SAFE_Links daga A I Brains Ventures" },
 };
 
 function deviceId() {
@@ -56,7 +61,7 @@ function loadPixels(metaPixelId, gaId) {
 const track = (ev) => { try { window.fbq && window.fbq("track", ev); window.gtag && window.gtag("event", ev); } catch (_) {} };
 
 export default function PitchPage({ slug = "" }) {
-  const [lang, setLang] = useState(() => { const l = (navigator.language || "en").slice(0, 2); return TX[l] ? l : "en"; });
+  const [lang, setLang] = useState(() => { const q = new URLSearchParams(location.search).get("lang"); if (q && TX[q]) return q; const l = (navigator.language || "en").slice(0, 2); return TX[l] ? l : "en"; });
   const T0 = TX[lang];
   const [visit, setVisit] = useState(null);
   const trialDays = visit?.trialDays || 0;
@@ -104,7 +109,7 @@ export default function PitchPage({ slug = "" }) {
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 18px", maxWidth: 1080, margin: "0 auto" }}>
         <b style={{ fontSize: 18 }}>📶 SAFE_Links</b>
         <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Language" style={{ border: `1px solid ${C.line}`, borderRadius: 8, padding: "6px 8px" }}>
-          <option value="en">English</option><option value="fr">Français</option><option value="pt">Português</option><option value="sw">Kiswahili</option>
+          <option value="en">English</option><option value="fr">Français</option><option value="pt">Português</option><option value="sw">Kiswahili</option><option value="ha">Hausa</option>
         </select>
       </header>
 
