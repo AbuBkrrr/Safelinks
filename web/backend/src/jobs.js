@@ -1,4 +1,4 @@
-import { startOfToday } from "./fees.js";
+import { startOfToday, sweepServicePause } from "./fees.js";
 // Two lightweight recurring sweeps — not a job queue. This system has
 // no external side effects to retry with backoff (no payment gateway,
 // no automated email/WhatsApp sending), so a real queue library
@@ -99,7 +99,7 @@ export async function sweepOwedFees() {
     const owed = Math.round(Number(r.owed) * 100) / 100;
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(key, `reseller:${r.reseller_id}`, "alert", "Pay yesterday's SafeLinks fees",
-        `You owe ${owed} in fees from cash sales. Pay it to keep using your dashboard today. Your customers stay connected.`, now, 0, "license");
+        `You owe ${owed} in fees from cash sales. Pay it to use your dashboard today. If it is still unpaid tomorrow, your customers will be disconnected until it is paid.`, now, 0, "license");
   }
   return rows.length;
 }
@@ -113,10 +113,10 @@ export async function sweepOwedFees() {
 export async function sweepVoucherExpiry() {
   const now = Date.now();
   const expired = await db.prepare(
-    "SELECT id, username, reseller_id, client_mac FROM vouchers WHERE status = 'active' AND expires_at < ?"
+    "SELECT id, username, reseller_id, client_mac FROM vouchers WHERE status = 'active' AND expires_at < ? AND reseller_id NOT IN (SELECT id FROM resellers WHERE service_paused_at IS NOT NULL)"
   ).all(now);
   if (expired.length === 0) return 0;
-  await db.prepare("UPDATE vouchers SET status = 'expired' WHERE status = 'active' AND expires_at < ?").run(now);
+  await db.prepare("UPDATE vouchers SET status = 'expired' WHERE status = 'active' AND expires_at < ? AND reseller_id NOT IN (SELECT id FROM resellers WHERE service_paused_at IS NOT NULL)").run(now);
   for (const v of expired) {
     const mac = v.client_mac || (/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(v.username || "") ? v.username : null);
     const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(v.reseller_id);
@@ -219,6 +219,9 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
     sweepLicenseExpiry().catch((err) => console.error("License expiry sweep failed:", err.message));
     sweepOwedFees().catch((err) => console.error("Owed fees sweep failed:", err.message));
   }, licenseSweepMs);
+  const pauseTimer = setInterval(() => {
+    sweepServicePause().catch((err) => console.error("Fee pause sweep failed:", err.message));
+  }, 5 * 60_000);
   const voucherTimer = setInterval(() => {
     sweepVoucherExpiry().catch((err) => console.error("Voucher expiry sweep failed:", err.message));
   }, routerSweepMs);
@@ -227,5 +230,5 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
     sweepExpiryReminders().catch((err) => console.error("Reminder sweep failed:", err.message));
     sweepDailySummary().catch((err) => console.error("Daily summary failed:", err.message));
   }, 60_000);
-  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearInterval(voucherTimer); clearInterval(growthTimer); };
+  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearInterval(voucherTimer); clearInterval(pauseTimer); clearInterval(growthTimer); };
 }

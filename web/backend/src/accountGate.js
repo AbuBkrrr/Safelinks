@@ -56,6 +56,11 @@ export async function accountGate(req, res, pathname) {
   }
   const m = pathname.match(PORTAL_SALE);
   if (m) {
+    const paused = await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(decodeURIComponent(m[1]));
+    if (paused?.service_paused_at) {
+      json(res, 403, { error: "This WiFi service is temporarily unavailable. Please contact the owner.", code: "service_unavailable" });
+      return true;
+    }
     const st = await resellerStanding(decodeURIComponent(m[1]));
     if (!st.ok && st.reason !== "not_found") {
       json(res, 403, { error: "This WiFi service is temporarily unavailable. Please contact the owner.", code: "service_unavailable" });

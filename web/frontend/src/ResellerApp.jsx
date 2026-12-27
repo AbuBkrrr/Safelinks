@@ -1663,13 +1663,19 @@ function FeesPanel({ notify, bankInfo, onChange }) {
         <StatCard icon={CheckCircle2} label="SafeLinks fees paid this month" value={naira(f.monthCollected)} tone={T.success} />
         <StatCard icon={AlertCircle} label="Fees owed (cash sales)" value={naira(f.owed)} tone={f.owed > 0 ? T.warning : T.success} />
       </div>
-      {f.locked && (
+      {f.customersCut ? (
+        <div style={{ background: `${T.danger}18`, border: `2px solid ${T.danger}`, borderRadius: 10, padding: 12, fontSize: 13.5, marginBottom: 12, color: T.ink }}>
+          <b>Your customers are disconnected</b> because fees of <b>{naira(f.dueNow)}</b> are 2 days overdue, and your WiFi page has stopped selling.
+          Pay now: everyone reconnects automatically and their paused time is added back.
+        </div>
+      ) : f.locked && (
         <div style={{ background: `${T.danger}12`, border: `1px solid ${T.danger}55`, borderRadius: 10, padding: 12, fontSize: 13.5, marginBottom: 12, color: T.ink }}>
-          <b>Your dashboard is paused</b> until yesterday's fees of <b>{naira(f.dueNow)}</b> are paid. Your customers stay connected and can still buy.
+          <b>Your dashboard is paused</b> until yesterday's fees of <b>{naira(f.dueNow)}</b> are paid. Your customers are still online
+          {f.cutOffAt ? <>, but <b>they will be disconnected {new Date(f.cutOffAt).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" })}</b> if this is not paid</> : null}.
         </div>
       )}
       <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, marginBottom: 10 }}>
-        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (each printed voucher when it is first used, scratch cards): the {f.feePct}% is added here. Pay each day's fees by the next day to keep your dashboard open.
+        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (each printed voucher when it is first used, scratch cards): the {f.feePct}% is added here. Pay each day's fees by the next day to keep your dashboard open. Fees unpaid for 2 days disconnect your customers until paid.
       </div>
       {f.pendingPayment ? (
         <div style={{ background: `${T.warning}12`, border: `1px solid ${T.warning}44`, borderRadius: 10, padding: 12, fontSize: 13 }}>

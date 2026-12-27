@@ -835,6 +835,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     await db.prepare("INSERT INTO license_payment_requests (id,reseller_id,plan_id,amount,method,reference,status,time,receipt_url,kind) VALUES (?,?,?,?,?,?,?,?,?,?)")
       .run(reqId, resellerId, r.subscription_plan, amount, body?.method || "Bank Transfer", reference, "pending", now, body?.receiptUrl || null, "fees");
     await db.prepare("UPDATE platform_fees SET payment_request_id = ? WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").run(reqId, resellerId);
+    { const { resumeServiceIfClear } = await import("../fees.js"); await resumeServiceIfClear(resellerId); }
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "Fee payment confirmation needed", `${r.company_name} paid ${amount} in pay-as-you-go fees - ref: ${reference}.`, now, 0, "license");
     json(res, 202, { ok: true, amount, requestId: reqId });

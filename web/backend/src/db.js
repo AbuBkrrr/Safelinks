@@ -240,6 +240,7 @@ export async function migrate() {
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS features JSONB DEFAULT '{}'::jsonb;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS subaccount_pct REAL;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS fee_pct REAL DEFAULT 0;
     CREATE TABLE IF NOT EXISTS platform_fees (
       id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, source TEXT NOT NULL, ref TEXT,
