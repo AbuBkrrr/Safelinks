@@ -205,7 +205,7 @@ export function registerGrowthRoutes(router) {
     for (let i = 0; i < count; i++) {
       // Long validity until first use; the portal redeem sets the real expiry.
       const v = await issueVoucher({ resellerId: rid, plan, source: "card", agentId: agent?.id || null, durationMs: 365 * DAY });
-      await db.prepare("UPDATE vouchers SET status = 'unused' WHERE id = ?").run(v.id);
+      await db.prepare("UPDATE vouchers SET status = 'unused', sale_price = ? WHERE id = ?").run(Number(plan.price) || 0, v.id);
       cards.push({ code: v.username, password: v.password, plan: plan.name, price: plan.price });
     }
     // Unused cards are not live on the routers until redeemed.
@@ -243,9 +243,9 @@ export function registerGrowthRoutes(router) {
       ...prev,
       ssid: String(b.ssid || prev.ssid || rs?.ssid || rs?.company_name || "SafeLinks-WiFi").slice(0, 32),
       wifiPassword: b.wifiPassword !== undefined ? String(b.wifiPassword).slice(0, 63) : (prev.wifiPassword || ""),
-      // A reset leaves the router's admin login with no password, and hotspot
-      // customers share its network, so the setup sets a fresh one.
-      reset: true, adminPass: routerAdminPassword(),
+      // The router makes its own admin password during setup and reports it
+      // to SafeLinks only (Super Admin); resellers never see it.
+      reset: true,
     };
     if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, rid);
     const now = Date.now();

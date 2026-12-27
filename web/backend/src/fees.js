@@ -55,11 +55,23 @@ export async function resellerFeePct(resellerId) {
 export const feeOf = (amount, pct) => Math.round(Number(amount) * pct) / 100;
 
 /** Record SafeLinks' share of one sale. Idempotent per (reseller, source, ref). */
-export async function recordFee(resellerId, { source, ref, saleAmount, currency = "NGN", collected }) {
+/** Cash sales are declared by the reseller (plan price), so a minimum fee
+ *  per voucher and per day of access stops "₦1 plan, ₦100 cash" tricks. */
+async function cashFloor(resellerId, durationMs) {
+  const p = await db.prepare(
+    "SELECT pp.min_fee_voucher, pp.min_fee_day FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan WHERE r.id = ? AND pp.billing_type = 'percent'"
+  ).get(resellerId);
+  if (!p) return 0;
+  const days = Math.max(0, Number(durationMs || 0)) / DAY;
+  return Math.max(Number(p.min_fee_voucher || 0), Math.round(Number(p.min_fee_day || 0) * days * 100) / 100);
+}
+
+export async function recordFee(resellerId, { source, ref, saleAmount, currency = "NGN", collected, durationMs = null }) {
   const pct = await resellerFeePct(resellerId);
-  const amount = Number(saleAmount);
-  if (!pct || !(amount > 0)) return null;
-  const fee = feeOf(amount, pct);
+  const amount = Math.max(0, Number(saleAmount) || 0);
+  if (!pct) return null;
+  let fee = amount > 0 ? feeOf(amount, pct) : 0;
+  if (!collected && durationMs != null) fee = Math.max(fee, await cashFloor(resellerId, durationMs));
   if (!(fee > 0)) return null;
   const now = Date.now();
   try {
@@ -166,6 +178,7 @@ export async function resumeServiceIfClear(resellerId) {
   await db.prepare("UPDATE vouchers SET expires_at = expires_at + ? WHERE reseller_id = ? AND status = 'active' AND expires_at IS NOT NULL").run(lost, resellerId);
   const { queueForReseller, userPayload } = await import("./routerCommands.js");
   for (const v of await liveVouchers(resellerId)) {
+    if (!(await allowedOnRouter(resellerId, v))) continue;
     const plan = v.plan_id ? await db.prepare("SELECT * FROM plans WHERE id = ?").get(v.plan_id) : null;
     await queueForReseller(resellerId, "create_user", userPayload(v, plan));
   }
@@ -185,4 +198,44 @@ export async function sweepServicePause() {
   const paused = await db.prepare("SELECT id FROM resellers WHERE service_paused_at IS NOT NULL").all();
   for (const p of paused) await resumeServiceIfClear(p.id);
   return overdue.length;
+}
+
+/** May this voucher's login be live on the routers right now? Not while the
+ *  reseller's service is paused for unpaid fees, and unsold printed vouchers
+ *  not while the licence has lapsed. */
+export async function allowedOnRouter(resellerId, voucher) {
+  const r = await db.prepare("SELECT service_paused_at, printed_held_at FROM resellers WHERE id = ?").get(resellerId);
+  if (!r) return false;
+  if (r.service_paused_at) return false;
+  const unstarted = voucher && Number(voucher.starts_on_use) === 1 && !voucher.first_used_at;
+  if (r.printed_held_at && unstarted) return false;
+  return true;
+}
+
+/** Fixed plans: when the licence lapses (or the account is suspended),
+ *  printed vouchers nobody has used yet stop working on the routers, so
+ *  vouchers printed before expiry can't be sold for months afterwards.
+ *  They work again as soon as the licence is renewed. */
+export async function sweepPrintedHold() {
+  const { resellerStanding } = await import("./accountGate.js");
+  const { queueForReseller, userPayload } = await import("./routerCommands.js");
+  const rows = await db.prepare("SELECT id, printed_held_at FROM resellers").all();
+  for (const r of rows) {
+    const st = await resellerStanding(r.id);
+    const unstarted = () => db.prepare(
+      "SELECT * FROM vouchers WHERE reseller_id = ? AND status = 'active' AND starts_on_use = 1 AND first_used_at IS NULL"
+    ).all(r.id);
+    if (!st.ok && !r.printed_held_at) {
+      const c = await db.prepare("UPDATE resellers SET printed_held_at = ? WHERE id = ? AND printed_held_at IS NULL").run(Date.now(), r.id);
+      if (c.changes === 1) for (const v of await unstarted()) await queueForReseller(r.id, "disable_user", { username: v.username });
+    } else if (st.ok && r.printed_held_at) {
+      const c = await db.prepare("UPDATE resellers SET printed_held_at = NULL WHERE id = ? AND printed_held_at IS NOT NULL").run(r.id);
+      if (c.changes === 1 && !(await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(r.id))?.service_paused_at) {
+        for (const v of await unstarted()) {
+          const plan = v.plan_id ? await db.prepare("SELECT * FROM plans WHERE id = ?").get(v.plan_id) : null;
+          await queueForReseller(r.id, "create_user", userPayload(v, plan));
+        }
+      }
+    }
+  }
 }

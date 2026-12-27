@@ -6,6 +6,7 @@ import { saveUpload } from "../uploads.js";
 
 // Platform plan billing: "fixed" monthly fee, or "percent" of every sale.
 const billingType = (v) => (v === "fixed" || v === "percent" ? v : null);
+const minFee = (v) => (v === undefined || v === null || v === "" || !(Number(v) >= 0) ? null : Math.min(100000, Number(v)));
 const feePct = (v) => (v == null || v === "" || !(Number(v) >= 0 && Number(v) <= 50) ? null : Math.round(Number(v) * 100) / 100);
 
 function requireSuperAdmin(req, res) {
@@ -86,7 +87,9 @@ export function registerSuperAdminRoutes(router) {
         bandwidth_cap_mbps = COALESCE(?, bandwidth_cap_mbps),
         features = COALESCE(?::jsonb, features),
         billing_type = COALESCE(?, billing_type),
-        fee_pct = COALESCE(?, fee_pct)
+        fee_pct = COALESCE(?, fee_pct),
+        min_fee_voucher = COALESCE(?, min_fee_voucher),
+        min_fee_day = COALESCE(?, min_fee_day)
         WHERE id = ?`).run(
         b.name || null, b.description || null,
         b.maxDevices == null ? null : Number(b.maxDevices),
@@ -96,6 +99,7 @@ export function registerSuperAdminRoutes(router) {
         b.bandwidthCapMbps == null ? null : Number(b.bandwidthCapMbps),
         b.features ? JSON.stringify(b.features) : null,
         billingType(b.billingType), feePct(b.feePct),
+        minFee(b.minFeeVoucher), minFee(b.minFeeDay),
         params.id);
       return json(res, 200, { ok: true });
     } catch (e) {
@@ -109,14 +113,14 @@ export function registerSuperAdminRoutes(router) {
     const b = body || {};
     if (!b.id || !b.name) return json(res, 400, { error: "id and name required" });
     if (await db.prepare("SELECT 1 FROM platform_plans WHERE id = ?").get(b.id)) return json(res, 409, { error: "A plan with that id already exists" });
-    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct, min_fee_voucher, min_fee_day)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       b.id, b.name, b.description || "",
       Number(b.price ?? b.monthlyPriceNgn ?? 0),
       Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
       Number(b.maxVouchers || 200), Number(b.bandwidthCapMbps || 50),
       JSON.stringify(b.features || {}),
-      billingType(b.billingType) || "fixed", feePct(b.feePct) ?? 0);
+      billingType(b.billingType) || "fixed", feePct(b.feePct) ?? 0, minFee(b.minFeeVoucher) ?? 2, minFee(b.minFeeDay) ?? 5);
     return json(res, 201, { ok: true, id: b.id });
   });
 
@@ -144,6 +148,34 @@ export function registerSuperAdminRoutes(router) {
   });
 
   // GET /api/admin/routers/live — per-router metrics + connection status
+  // Router admin passwords are made by each router during setup and known
+  // only to SafeLinks. Viewing one is logged.
+  router.get("/api/admin/routers/:routerId/admin-pass", async (req, res, { params }) => {
+    const a = requireSuperAdmin(req, res); if (!a) return;
+    const r = await db.prepare("SELECT router_id, admin_pass FROM routers WHERE router_id = ?").get(params.routerId);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    console.log(`[security] super admin viewed router password ${r.router_id}`);
+    json(res, 200, { routerId: r.router_id, username: "admin", password: r.admin_pass || null });
+  });
+
+  router.post("/api/admin/routers/:routerId/reconfigure", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT router_id, reseller_id, status, last_check_in FROM routers WHERE router_id = ?").get(params.routerId);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    if (!(Date.now() - Number(r.last_check_in || 0) < 90000)) return json(res, 409, { error: "Router is offline" });
+    const last = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY created_at DESC LIMIT 1").get(r.router_id);
+    let prev = {}; try { prev = JSON.parse(last?.config || "{}"); } catch (_) {}
+    const { adminPass, ...keep } = prev;
+    const now = Date.now();
+    const code = (await import("node:crypto")).randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
+    await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
+      .run(id("pc"), r.reseller_id, code, "pending", now + 30 * 60000, now, JSON.stringify({ ...keep, reset: true }));
+    await db.prepare("DELETE FROM router_commands WHERE router_id = ? AND type = 'reconfigure' AND status = 'pending'").run(r.router_id);
+    await db.prepare("INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id("cmd"), r.router_id, "reconfigure", JSON.stringify({ username: code }), "pending", now);
+    json(res, 200, { ok: true });
+  });
+
   router.get("/api/admin/routers/live", async (req, res) => {
     if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare(`

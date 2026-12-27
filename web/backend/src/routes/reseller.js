@@ -108,6 +108,7 @@ export function registerResellerRoutes(router) {
     const vId = id("v");
     await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at,starts_on_use) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)`)
       .run(vId, resellerId, username, password, "Generated", null, null, null, planId, "active", now, expiresAt);
+    await db.prepare("UPDATE vouchers SET sale_price = ? WHERE id = ?").run(Number(plan.price) || 0, vId);
 
     await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: expiresAt, plan_id: planId, starts_on_use: 1 }, plan);
     vouchers.push({ id: vId, username, password, plan_id: planId, expires_at: expiresAt });
@@ -129,13 +130,18 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.put("/api/reseller/vouchers/:id/status", async (req, res, { params, body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     if (!["active", "paused"].includes(body.status)) return json(res, 400, { error: "status must be active or paused" });
-    const voucher = await db.prepare("SELECT username FROM vouchers WHERE id = ? AND reseller_id = ?").get(params.id, resellerId);
+    const voucher = await db.prepare("SELECT username, status, expires_at FROM vouchers WHERE id = ? AND reseller_id = ?").get(params.id, resellerId);
     if (!voucher) return json(res, 404, { error: "Voucher not found" });
+    // Only a live login can be paused or resumed: an expired voucher or an
+    // unsold scratch card can't be switched on from here.
+    if (!["active", "paused"].includes(voucher.status)) return json(res, 409, { error: `This voucher is ${voucher.status} and can't be changed` });
+    if (body.status === "active" && Number(voucher.expires_at) < Date.now()) return json(res, 409, { error: "This voucher has expired" });
     await db.prepare("UPDATE vouchers SET status = ? WHERE id = ? AND reseller_id = ?").run(body.status, params.id, resellerId);
     if (body.status === "suspended" || body.status === "inactive") {
       await queueUnbindForVoucher(params.id, resellerId);
     }
-    await enqueueCommandForReseller(resellerId, body.status === "active" ? "enable_user" : "disable_user", { username: voucher.username });
+    { const { queueForReseller } = await import("../routerCommands.js");
+      await queueForReseller(resellerId, body.status === "active" ? "enable_user" : "disable_user", { username: voucher.username }); }
     json(res, 200, { ok: true });
   });
 
@@ -213,12 +219,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const routers = [];
     for (const r of rows) {
       const pending = await db.prepare("SELECT COUNT(*) AS n FROM router_commands WHERE router_id = ? AND status = 'pending'").get(r.router_id);
-      const pcs = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY used_at DESC LIMIT 5").all(r.router_id);
-      let adminPass = null;
-      for (const pc of pcs) { try { const c = JSON.parse(pc.config || "{}"); if (c.adminPass) { adminPass = c.adminPass; break; } } catch (_) {} }
+      const { api_key, api_key_hash, admin_pass, ...safe } = r; // router secrets stay with SafeLinks
       routers.push({
-        adminPass,
-        ...r,
+        ...safe,
         status: effectiveRouterStatus(r.last_check_in), // recomputed, not just the stored value — see router.js
         pendingCommands: Number(pending.n),
       });
@@ -257,7 +260,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "ether1",
       adminMac: /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i.test(String(b.adminMac || "")) ? String(b.adminMac).toUpperCase() : "",
     };
-    if (b.reset === true) { const { routerAdminPassword } = await import("./growth.js"); config.reset = true; config.adminPass = routerAdminPassword(); }
+    if (b.reset === true) config.reset = true;
     // The WiFi name the reseller typed is the one customers see on the portal too.
     if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, resellerId);
     const now = Date.now();
@@ -286,6 +289,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
   router.post("/api/reseller/routers", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
+    // Handing router credentials to a reseller lets a self-configured router
+    // skip SafeLinks' control. Routers are only added by the SafeLinks setup.
+    if (process.env.ALLOW_MANUAL_ROUTERS !== "1") return json(res, 410, { error: "Add routers with the SafeLinks Setup app (Routers page)." });
     const { model, firmware, ssid, ip, location } = body;
     const now = Date.now();
     const routerId = `RTR-${resellerId.slice(-4).toUpperCase()}-${genCode(3)}`;
@@ -463,8 +469,24 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     // Verify voucher belongs to this reseller if provided
     let voucher = null;
     if (voucherId) {
-      voucher = await db.prepare("SELECT id, reseller_id, expires_at FROM vouchers WHERE id = ? AND reseller_id = ?").get(voucherId, resellerId);
+      voucher = await db.prepare("SELECT v.*, p.device_limit, p.price AS plan_price FROM vouchers v LEFT JOIN plans p ON p.id = v.plan_id WHERE v.id = ? AND v.reseller_id = ?").get(voucherId, resellerId);
       if (!voucher) return json(res, 404, { error: "voucher not found for this reseller" });
+      if (voucher.status !== "active" || Number(voucher.expires_at) < Date.now()) return json(res, 409, { error: "That voucher isn't active" });
+      const bound = await db.prepare("SELECT COUNT(*) AS n FROM client_devices WHERE voucher_id = ? AND status = 'active'").get(voucherId);
+      const limit = Number(voucher.device_limit) > 0 ? Number(voucher.device_limit) : 1;
+      if (Number(bound.n) >= limit) return json(res, 409, { error: `That voucher allows ${limit} device${limit === 1 ? "" : "s"}` });
+      // A printed voucher used this way counts as sold now.
+      if (Number(voucher.starts_on_use) === 1 && !voucher.first_used_at) {
+        const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(voucher.plan_id);
+        const { planDurationMs } = await import("../planDuration.js");
+        const exp = Date.now() + planDurationMs(plan);
+        const c = await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE id = ? AND first_used_at IS NULL").run(Date.now(), exp, voucherId);
+        if (c.changes === 1) {
+          voucher.expires_at = exp;
+          const { recordFee } = await import("../fees.js");
+          await recordFee(resellerId, { source: "voucher", ref: voucherId, saleAmount: voucher.sale_price ?? voucher.plan_price, collected: false, durationMs: planDurationMs(plan) });
+        }
+      }
     }
 
     const now = Date.now();
@@ -489,12 +511,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     // Queue bind_mac if we have a voucher (activates immediately)
     if (voucher) {
       const isoExpiry = new Date(Number(voucher.expires_at)).toISOString().slice(0, 19);
-      const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
-      for (const r of routers) {
-        await db.prepare(
-          "INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES (?,?,?,?,?,?)"
-        ).run(id("cmd"), r.router_id, "bind_mac", JSON.stringify({ username: mac, password: isoExpiry, bandwidthMbps: bandwidth }), "pending", now);
-      }
+      const { queueForReseller } = await import("../routerCommands.js");
+      await queueForReseller(resellerId, "bind_mac", { username: mac, password: isoExpiry, bandwidthMbps: bandwidth });
     }
     return json(res, 201, { id: deviceId, mac, label, priority, deviceType, voucherId, bandwidthMbps: bandwidth });
   });
@@ -525,12 +543,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       const v = await db.prepare("SELECT expires_at FROM vouchers WHERE id = ?").get(existing.voucher_id);
       if (v) {
         const isoExpiry = new Date(Number(v.expires_at)).toISOString().slice(0, 19);
-        const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
-        const now = Date.now();
-        for (const r of routers) {
-          await db.prepare(
-            "INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES (?,?,?,?,?,?)"
-          ).run(id("cmd"), r.router_id, "bind_mac", JSON.stringify({ username: mac, password: isoExpiry, bandwidthMbps: bandwidth }), "pending", now);
+        if (Number(v.expires_at) > Date.now()) {
+          const { queueForReseller } = await import("../routerCommands.js");
+          await queueForReseller(resellerId, "bind_mac", { username: mac, password: isoExpiry, bandwidthMbps: bandwidth });
         }
       }
     }
@@ -648,6 +663,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       // only device this voucher belongs to. (Previously, without a MAC, it
       // unlocked whichever device last used the WiFi.)
       if (pending.client_mac) await db.prepare("UPDATE vouchers SET client_mac = ? WHERE id = ?").run(pending.client_mac, voucherId);
+      // Paid to the reseller directly: SafeLinks' share (pay-as-you-go) is owed.
+      { const { recordFee } = await import("../fees.js");
+        await recordFee(resellerId, { source: "manual", ref: voucherId, saleAmount: Math.max(Number(pending.amount) || 0, Number(plan?.price) || 0), collected: false, durationMs: planDurationMs(plan) }); }
       await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: voucherExpiresAt, plan_id: pending.plan_id }, plan);
       return json(res, 200, { ok: true, voucher: { username, password } });
     }

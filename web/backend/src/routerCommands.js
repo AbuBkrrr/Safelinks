@@ -27,7 +27,15 @@ export function userPayload(voucher, plan) {
   };
 }
 
+// Commands that put someone online. While a reseller's service is paused
+// for unpaid fees none of these reach the routers, whatever path asks.
+const GRANTS = new Set(["create_user", "enable_user", "extend_user", "bind_mac"]);
+
 export async function queueForReseller(resellerId, type, payload) {
+  if (GRANTS.has(type)) {
+    const r = await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(resellerId);
+    if (r?.service_paused_at) return 0;
+  }
   const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
   const now = Date.now();
   for (const r of routers) {
@@ -38,6 +46,8 @@ export async function queueForReseller(resellerId, type, payload) {
 }
 
 export async function queueVoucherOnRouters(voucher, plan) {
+  const { allowedOnRouter } = await import("./fees.js");
+  if (!(await allowedOnRouter(voucher.reseller_id, voucher))) return 0;
   if (!plan && voucher.plan_id) plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(voucher.plan_id);
   return queueForReseller(voucher.reseller_id, "create_user", userPayload(voucher, plan));
 }

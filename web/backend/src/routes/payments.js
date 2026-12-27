@@ -32,6 +32,11 @@ export async function fulfillVoucherPayment(paymentRow, verified) {
   // whole payment landed in the SafeLinks account), so it is already collected.
   if (resellerId && paymentRow.reference) {
     await recordFee(resellerId, { source: "online", ref: paymentRow.reference, saleAmount: paymentRow.amount, currency: paymentRow.currency || "NGN", collected: true });
+    // A promo discount the reseller gave: SafeLinks' share of the discounted
+    // part is still owed (stops "100% promo + cash in hand").
+    if (Number(paymentRow.discount) > 0) {
+      await recordFee(resellerId, { source: "discount", ref: paymentRow.reference, saleAmount: paymentRow.discount, currency: paymentRow.currency || "NGN", collected: false });
+    }
   }
   const pending = await db.prepare(
     "SELECT * FROM pending_activations WHERE reseller_id = ? AND reference = ? LIMIT 1"
@@ -209,14 +214,21 @@ export function registerPaymentRoutes(router) {
   router.get("/api/payments/verify/:provider/:reference", async (req, res, { params }) => {
     const { provider, reference } = params;
     try {
+      const row0 = await db.prepare("SELECT * FROM payments WHERE reference = ?").get(reference);
+      if (!row0) return json(res, 404, { error: "Payment not found" });
+      if (row0.method && !String(row0.method).includes(provider)) return json(res, 400, { error: "Wrong payment provider" });
       const result = await verifyProviderPayment(provider, reference);
       if (!result.paid) {
         return json(res, 200, { ok: false, paid: false, reason: result.error || "Not paid yet" });
       }
+      // The gateway must have taken at least the full price, in the right currency.
+      if (Number(result.amountMajor) + 1e-9 < Number(row0.amount) || (result.currency && row0.currency && result.currency !== row0.currency)) {
+        console.error("[verify] amount/currency mismatch", reference, result.amountMajor, result.currency, row0.amount, row0.currency);
+        return json(res, 200, { ok: false, paid: false, reason: "Payment amount does not match" });
+      }
 
       // Mark the payment row paid and fulfil it.
-      const row = await db.prepare("SELECT * FROM payments WHERE reference = ?").get(reference);
-      if (!row) return json(res, 404, { error: "Payment not found" });
+      const row = row0;
 
       if (row.status !== "paid") {
         // Claim atomically: webhook and portal polling can race on one payment.

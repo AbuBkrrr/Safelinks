@@ -974,7 +974,6 @@ export default function ResellerApp({ session, onExit, notify }) {
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13, fontFamily: "monospace" }}>{rt.router_id}</div>
                 <div style={{ fontSize: 11.5, color: T.sub }}>{rt.model} · {rt.firmware} · last check-in {timeAgo(rt.last_check_in)} · {rt.pendingCommands} command(s) pending</div>
-                {rt.adminPass && <div style={{ fontSize: 11.5, color: T.sub, marginTop: 3 }}>Router login: <b>admin</b> / <span style={{ fontFamily: "monospace", cursor: "pointer" }} title="Click to copy" onClick={() => { navigator.clipboard?.writeText(rt.adminPass); notify("Router password copied"); }}>{rt.adminPass}</span> · keep it private</div>}
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Badge tone={statusColor(rt.status)}>{rt.status}</Badge>

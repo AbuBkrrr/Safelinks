@@ -200,6 +200,10 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
   // POST /api/portal/:resellerId/redeem — allows a client to enter a voucher code directly
   router.post("/api/portal/:resellerId/redeem", async (req, res, { params, body }) => {
     const resellerId = params.resellerId;
+    // Guessing codes: limit per device network and per WiFi business.
+    if (await rateLimitByIp(req, res, "portal-redeem", { max: 30, windowMs: 15 * 60000 })) return;
+    { const { rateLimitByKey } = await import("../rateLimit.js");
+      if (await rateLimitByKey(res, `portal-redeem-r:${resellerId}`, { max: 300, windowMs: 60 * 60000 })) return; }
     const { voucherCode, clientMac } = body || {};
     if (!voucherCode) return json(res, 400, { error: "Voucher code is required" });
 
@@ -214,7 +218,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       if (claim.changes === 1) {
         voucher.status = "active"; voucher.expires_at = exp;
         // Scratch card sold for cash: SafeLinks' share (pay-as-you-go) is owed.
-        await recordFee(resellerId, { source: "card", ref: voucher.id, saleAmount: plan?.price, collected: false });
+        await recordFee(resellerId, { source: "card", ref: voucher.id, saleAmount: voucher.sale_price ?? plan?.price, collected: false, durationMs: planDurationMs(plan) });
       }
     }
     if (voucher.status !== 'active') return json(res, 400, { error: "This voucher is currently " + voucher.status + "." });

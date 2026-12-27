@@ -48,7 +48,9 @@ async function consume(key, windowMs) {
  *  reflects the real client before relying on it. */
 export function getClientIp(req) {
   const xff = req.headers["x-forwarded-for"];
-  if (xff) return xff.split(",")[0].trim();
+  // The LAST entry is the one our own proxy added; earlier entries are
+  // whatever the client sent and can be faked to dodge limits.
+  if (xff) { const parts = String(xff).split(",").map((s) => s.trim()).filter(Boolean); if (parts.length) return parts[parts.length - 1]; }
   return req.socket.remoteAddress || "unknown";
 }
 

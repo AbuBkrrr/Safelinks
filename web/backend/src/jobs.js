@@ -1,4 +1,4 @@
-import { startOfToday, sweepServicePause } from "./fees.js";
+import { startOfToday, sweepServicePause, sweepPrintedHold } from "./fees.js";
 // Two lightweight recurring sweeps — not a job queue. This system has
 // no external side effects to retry with backoff (no payment gateway,
 // no automated email/WhatsApp sending), so a real queue library
@@ -221,6 +221,7 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
   }, licenseSweepMs);
   const pauseTimer = setInterval(() => {
     sweepServicePause().catch((err) => console.error("Fee pause sweep failed:", err.message));
+    sweepPrintedHold().catch((err) => console.error("Printed voucher hold sweep failed:", err.message));
   }, 5 * 60_000);
   const voucherTimer = setInterval(() => {
     sweepVoucherExpiry().catch((err) => console.error("Voucher expiry sweep failed:", err.message));

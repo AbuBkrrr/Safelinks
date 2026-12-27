@@ -145,6 +145,8 @@ export function registerAuthRoutes(router) {
     let { email, password } = body;
     if (email) email = email.trim().toLowerCase();
     if (!email || !password) return json(res, 400, { error: "email and password are required" });
+    // Per-account limit too: guessing one password from many addresses.
+    if (await rateLimitByKey(res, `login-acct:${email}`, { max: 8, windowMs: 15 * 60000 })) return;
 
     const admin = await db.prepare("SELECT * FROM super_admins WHERE email = ?").get(email);
     if (admin && verifyPassword(password, admin.password_hash)) {

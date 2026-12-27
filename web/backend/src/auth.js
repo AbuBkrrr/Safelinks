@@ -7,7 +7,11 @@
 
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from "node:crypto";
 
-const JWT_SECRET = process.env.JWT_SECRET || "SAFELINKS-dev-secret-change-in-production";
+const JWT_SECRET = process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32
+  ? process.env.JWT_SECRET
+  : process.env.NODE_ENV === "production"
+    ? (console.error("[auth] JWT_SECRET missing or short: using a random one (everyone must log in again after each restart)"), (await import("node:crypto")).randomBytes(48).toString("hex"))
+    : "SAFELINKS-dev-secret-change-in-production";
 const TOKEN_TTL_SECONDS = 12 * 60 * 60; // 12 hours
 
 export function hashPassword(password) {

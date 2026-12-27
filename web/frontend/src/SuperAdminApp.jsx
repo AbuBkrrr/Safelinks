@@ -8,11 +8,30 @@ import {
   T, Shell, Panel, StatCard, Badge, Btn, Field, inputStyle, EmptyRow, Loading,
   statusColor, timeAgo, formatMoney, CURRENCIES, AttachmentPicker,
 } from "./ui.jsx";
-import { api, fileToBase64 } from "./api.js";
+import { api, fileToBase64, http } from "./api.js";
 import MarketingTab from "./MarketingTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
 import { LANGUAGES } from "./i18n.js";
 import { dt } from "./dashboardI18n.js";
+
+// Only Super Admin can see a router's admin login or reset it remotely.
+function RouterOwnerTools({ routerId, online }) {
+  const [pass, setPass] = useState(null);
+  const [msg, setMsg] = useState("");
+  const btn = { fontSize: 11, padding: "3px 8px", borderRadius: 6, border: "1px solid " + T.border, background: "#fff", cursor: "pointer", marginRight: 4 };
+  return (
+    <span>
+      {pass != null
+        ? <code style={{ fontSize: 11 }}>admin / {pass || "(not reported yet)"}</code>
+        : <button style={btn} onClick={async () => { try { const r = await http.get(`/api/admin/routers/${encodeURIComponent(routerId)}/admin-pass`); setPass(r.password || ""); } catch (e) { setMsg(e.message); } }}>Router password</button>}
+      {online && <button style={btn} onClick={async () => {
+        if (!window.confirm("Wipe this router and set it up again? Customers reconnect automatically after 2-3 minutes.")) return;
+        try { await http.post(`/api/admin/routers/${encodeURIComponent(routerId)}/reconfigure`, {}); setMsg("Reset queued"); } catch (e) { setMsg(e.message); }
+      }}>Reset & lock</button>}
+      {msg && <span style={{ fontSize: 11, color: T.sub }}>{msg}</span>}
+    </span>
+  );
+}
 
 function LiveRouters({ url }) {
   const [rows, setRows] = useState(null);
@@ -69,6 +88,7 @@ function LiveRouters({ url }) {
                 <th>RAM</th>
                 <th>Uptime</th>
                 <th>Users</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -89,6 +109,7 @@ function LiveRouters({ url }) {
                   <td>{fmtRam(r.ramUsed, r.ramTotal)}</td>
                   <td>{fmtUptime(r.uptimeSeconds)}</td>
                   <td>{r.activeUsers || 0}</td>
+                  <td style={{ whiteSpace: "nowrap" }}><RouterOwnerTools routerId={r.routerId} online={r.online} /></td>
                 </tr>
               ))}
             </tbody>
@@ -189,6 +210,8 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       features: { ...(p.features || {}) },
       billingType: p.billing_type || "fixed",
       feePct: p.fee_pct ?? 5,
+      minFeeVoucher: p.min_fee_voucher ?? 2,
+      minFeeDay: p.min_fee_day ?? 5,
       description: p.description || "",
       prices: [],
       availableCurrencies: [],
@@ -255,6 +278,8 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       features: p.features || {},
       billingType: p.billingType || "fixed",
       feePct: Number(p.feePct) || 0,
+      minFeeVoucher: Math.max(0, Number(p.minFeeVoucher) || 0),
+      minFeeDay: Math.max(0, Number(p.minFeeDay) || 0),
     };
     if (tierFields.billingType === "percent" && !(tierFields.feePct > 0 && tierFields.feePct <= 50)) {
       notify("Enter SafeLinks' share as a percentage between 0.5 and 50.");
@@ -544,6 +569,19 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                               <div style={{ fontSize: 11.5, color: T.sub, marginTop: 6, lineHeight: 1.5 }}>
                                 No monthly fee. Example: a ₦100 sale gives SafeLinks ₦{(100 * (Number(planEdits.feePct) || 0) / 100).toLocaleString()}.
                                 Online payments are split automatically by Paystack; cash sales (printed vouchers, scratch cards) are billed to the reseller.
+                              </div>
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+                                <Field label="Minimum fee per cash voucher (₦)">
+                                  <input style={inputStyle} type="number" min="0" step="1" value={planEdits.minFeeVoucher}
+                                    onChange={(e) => setPlanEdits({ ...planEdits, minFeeVoucher: e.target.value })} />
+                                </Field>
+                                <Field label="Minimum fee per day of access (₦)">
+                                  <input style={inputStyle} type="number" min="0" step="1" value={planEdits.minFeeDay}
+                                    onChange={(e) => setPlanEdits({ ...planEdits, minFeeDay: e.target.value })} />
+                                </Field>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: T.sub, marginTop: 4, lineHeight: 1.5 }}>
+                                Cash prices are set by the reseller, so these stop a reseller listing a plan at ₦1 and charging more in cash.
                               </div>
                             </div>
                           )}

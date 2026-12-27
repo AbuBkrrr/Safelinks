@@ -19,10 +19,16 @@
 :global slWanPass "__WANPASS__"
 :global slAdminMac "__ADMINMAC__"
 :global slHosts "__HOSTS__"
-:local slAdminPass "__ADMINPASS__"
 :local lanIp "192.168.88.1"
 :log info "safelinks: setup start"
-:if ([:len $slAdminPass] > 0) do={ /user set [find name="admin"] password=$slAdminPass }
+# The router makes its own admin password; it is sent only to SafeLinks when
+# pairing succeeds (Super Admin can see it, resellers can't). Made with
+# [:parse] so RouterOS versions without :rndstr still run the rest.
+:global slNewPass ""
+:do {
+    :local g [:parse ":return [:rndstr length=20 from=\"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789\"]"]
+    :set slNewPass [$g]
+} on-error={}
 
 # --- 1. WAN --------------------------------------------------------------
 :do { /interface bridge port remove [find interface=$slWanIf] } on-error={}
@@ -131,8 +137,19 @@
     :do { /ip firewall address-list add list="safelinks-portal" address=$h comment="SafeLinks" } on-error={}
 }
 /ip hotspot walled-garden ip add action=accept dst-address-list="safelinks-portal" comment="SafeLinks portal"
-/ip hotspot walled-garden ip add action=accept dst-address=$lanIp protocol=tcp dst-port=22 comment="SafeLinks admin ssh"
-/ip hotspot walled-garden ip add action=accept dst-address=$lanIp protocol=tcp dst-port=8291 comment="SafeLinks admin winbox"
+
+# --- 6b. Lock the router --------------------------------------------------
+# Only what SafeLinks needs stays on; no unused ways in.
+:foreach s in={"telnet";"ftp";"api";"api-ssl"} do={ :do { /ip service set [find name=$s] disabled=yes } on-error={} }
+:do { /tool mac-server set allowed-interface-list=none } on-error={}
+:do { /tool mac-server mac-winbox set allowed-interface-list=none } on-error={}
+:do { /ip neighbor discovery-settings set discover-interface-list=none } on-error={}
+:do { /tool bandwidth-server set enabled=no } on-error={}
+# One paid login = one device: packets to customers leave with TTL 1, so a
+# second router or phone hotspot behind a customer can't share the plan.
+:do { /ip firewall mangle remove [find comment="SafeLinks no-sharing"] } on-error={}
+/ip firewall mangle add chain=postrouting out-interface="safelinks-bridge" action=change-ttl new-ttl=set:1 passthrough=yes comment="SafeLinks no-sharing"
+:do { /ipv6 settings set disable-ipv6=yes } on-error={}
 
 # --- 7. Agent: pairing, 15s check-in, commands, metrics -------------------
 :do { /system scheduler remove [find name~"^safelinks"] } on-error={}
@@ -147,7 +164,8 @@
     :if ([:len $hw] = 0) do={ :do { :set hw [/system license get software-id] } on-error={} }
     :local model "x86"
     :do { :set model [/system routerboard get model] } on-error={}
-    :local data ("code=" . $slCode . "&model=" . $model . "&firmware=" . [/system resource get version] . "&identity=" . [/system identity get name] . "&hw=" . $hw)
+    :global slNewPass
+    :local data ("code=" . $slCode . "&model=" . $model . "&firmware=" . [/system resource get version] . "&identity=" . [/system identity get name] . "&hw=" . $hw . "&admin_pass=" . $slNewPass)
     :local r ([/tool fetch url=($slApi . "/api/agent/register") http-method=post http-data=$data check-certificate=no as-value output=user]->"data")
     :if ([:typeof [:find $r "STATUS OK"]] = "nil") do={ :log error ("safelinks: register failed " . $r); :error "register failed" }
     :local rid ""
@@ -161,6 +179,8 @@
     # Globals are wiped on reboot: everything check-in needs is persisted here.
     /system script add name="safelinks-cred" policy=read,write,test source=(":global slRouterId \"" . $rid . "\"; :global slKey \"" . $key . "\"; :global slApi \"" . $slApi . "\"")
     /system script run safelinks-cred
+    :if ([:len $slNewPass] >= 12) do={ /user set [find name="admin"] password=$slNewPass }
+    :set slNewPass ""
     :log info ("safelinks: paired as " . $rid)
     :put ("Paired as " . $rid)
 }
@@ -176,6 +196,13 @@
     :do {
         :set r ([/tool fetch url=($slApi . "/api/agent/checkin") http-method=post http-data=$auth check-certificate=no as-value output=user]->"data")
     } on-error={ :log warning "safelinks: check-in failed" }
+    :if ([:typeof [:find $r "NEXT_CHECKIN"]] != "nil") do={
+        :do { :if ([/system scheduler get [find name="safelinks-watchdog"] comment] != "0") do={ /system scheduler set [find name="safelinks-watchdog"] comment="0" } } on-error={}
+        :local hu [/ip hotspot user find where comment="SafeLinks-held"]
+        :if ([:len $hu] > 0) do={ /ip hotspot user set $hu disabled=no comment="SafeLinks"; :log warning "safelinks: contact restored, customers back online" }
+        :local hb [/ip hotspot ip-binding find where comment="SafeLinks device-held"]
+        :if ([:len $hb] > 0) do={ /ip hotspot ip-binding set $hb disabled=no comment="SafeLinks device" }
+    }
     :local doReboot false
     :local doReset ""
     :local pos 0
@@ -267,6 +294,30 @@
     }
     :if ($doReboot) do={ :log warning "safelinks: reboot requested"; :delay 2s; /system reboot }
 }
+
+# Watchdog: if the router can't reach SafeLinks for __WDTICKS__ x 10 minutes
+# (for example SafeLinks is blocked upstream so disconnect orders can't
+# arrive), customers are paused until contact comes back. The count is kept
+# in the scheduler's comment so a reboot doesn't reset it.
+/system script add name="safelinks-watchdog" policy=read,write,policy,test source={
+    :local n 0
+    :do { :set n [:tonum [/system scheduler get [find name="safelinks-watchdog"] comment]] } on-error={}
+    :if ([:typeof $n] != "num") do={ :set n 0 }
+    :set n ($n + 1)
+    /system scheduler set [find name="safelinks-watchdog"] comment=[:tostr $n]
+    :if ($n >= __WDTICKS__) do={
+        :local hu [/ip hotspot user find where comment="SafeLinks" disabled=no]
+        :if ([:len $hu] > 0) do={
+            /ip hotspot user set $hu disabled=yes comment="SafeLinks-held"
+            :log error "safelinks: no contact with SafeLinks, customers paused"
+            :do { /ip hotspot active remove [find] } on-error={}
+            :do { /ip hotspot cookie remove [find] } on-error={}
+        }
+        :local hb [/ip hotspot ip-binding find where comment="SafeLinks device" disabled=no]
+        :if ([:len $hb] > 0) do={ /ip hotspot ip-binding set $hb disabled=yes comment="SafeLinks device-held" }
+    }
+}
+/system scheduler add name="safelinks-watchdog" interval=10m start-time=startup comment="0" on-event="/system script run safelinks-watchdog" policy=read,write,policy,test
 
 :local paired false
 :do { /system script run safelinks-register; :set paired true } on-error={ :log error "safelinks: pairing failed" }

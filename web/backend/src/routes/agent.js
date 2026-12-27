@@ -225,15 +225,26 @@ export function registerAgentRoutes(router) {
     const hw = String(body.hw || "").trim().slice(0, 64);
     // Same physical router set up again (re-install, new reseller, reset):
     // reuse its record instead of leaving a dead "offline" duplicate.
-    const existing = hw ? await db.prepare("SELECT router_id FROM routers WHERE hw_id = ? ORDER BY last_check_in DESC LIMIT 1").get(hw) : null;
+    const existing = hw ? await db.prepare("SELECT router_id, reseller_id FROM routers WHERE hw_id = ? ORDER BY last_check_in DESC LIMIT 1").get(hw) : null;
+    // A router can't be moved to another account to leave unpaid fees behind.
+    if (existing && existing.reseller_id && existing.reseller_id !== resellerId) {
+      const { feesDue } = await import("../fees.js");
+      const prev = await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(existing.reseller_id);
+      if (prev?.service_paused_at || (await feesDue(existing.reseller_id)) > 0) {
+        return err(res, 403, "this router belongs to an account with unpaid SafeLinks fees");
+      }
+    }
+    const adminPass = /^[A-Za-z0-9]{12,64}$/.test(String(body.admin_pass || "")) ? String(body.admin_pass) : null;
     const routerId = existing ? existing.router_id : `RTR-${resellerId.slice(-4).toUpperCase()}-${genCode(3)}`;
     if (existing) {
       await db.prepare("UPDATE routers SET reseller_id=?, api_key_hash=?, api_key=?, model=?, firmware=?, last_check_in=?, status='online' WHERE router_id=?")
         .run(resellerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, routerId);
       await db.prepare("UPDATE router_commands SET status='dropped' WHERE router_id=? AND status='pending'").run(routerId);
+      if (adminPass) await db.prepare("UPDATE routers SET admin_pass = ? WHERE router_id = ?").run(adminPass, routerId);
     } else {
       await db.prepare("INSERT INTO routers (id,reseller_id,router_id,api_key_hash,api_key,model,firmware,last_check_in,status,hw_id) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .run(id("rt"), resellerId, routerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, "online", hw || null);
+      if (adminPass) await db.prepare("UPDATE routers SET admin_pass = ? WHERE router_id = ?").run(adminPass, routerId);
     }
     await db.prepare("INSERT INTO installations (id,reseller_id,router_id,ip,location,status,time) VALUES (?,?,?,?,?,?,?)")
       .run(id("i"), resellerId, routerId, body.ip || null, body.identity || null, "completed", now);
@@ -246,7 +257,11 @@ export function registerAgentRoutes(router) {
 
     // Sync every currently-active voucher onto the freshly provisioned
     // router, same as the manual registration path.
-    const activeVouchers = await db.prepare("SELECT * FROM vouchers WHERE reseller_id = ? AND status = 'active' AND expires_at > ?").all(resellerId, now);
+    const { allowedOnRouter } = await import("../fees.js");
+    const activeVouchers = [];
+    for (const v of await db.prepare("SELECT * FROM vouchers WHERE reseller_id = ? AND status = 'active' AND expires_at > ?").all(resellerId, now)) {
+      if (await allowedOnRouter(resellerId, v)) activeVouchers.push(v);
+    }
     const { userPayload } = await import("../routerCommands.js");
     for (const v of activeVouchers) {
       const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(v.plan_id);
@@ -400,12 +415,12 @@ export function registerAgentRoutes(router) {
       await db.prepare("UPDATE vouchers SET bytes_used = GREATEST(COALESCE(bytes_used,0), ?), router_id = COALESCE(router_id, ?) WHERE username = ? AND reseller_id = ?")
         .run(used, router_id, s.username, rt.reseller_id);
       // First login on a printed voucher: its plan time starts now.
-      const fresh = await db.prepare("SELECT v.id, p.* FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(s.username, rt.reseller_id);
+      const fresh = await db.prepare("SELECT p.*, v.id, v.sale_price FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(s.username, rt.reseller_id);
       if (fresh) {
         await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
           .run(now, now + planDurationMs(fresh), s.username, rt.reseller_id);
         // Sold for cash: SafeLinks' share (pay-as-you-go plans) is owed.
-        await recordFee(rt.reseller_id, { source: "voucher", ref: fresh.id, saleAmount: fresh.price, collected: false });
+        await recordFee(rt.reseller_id, { source: "voucher", ref: fresh.id, saleAmount: fresh.sale_price ?? fresh.price, collected: false, durationMs: planDurationMs(fresh) });
       }
     }
     return ok(res, ["report accepted", "metrics=" + (metrics ? "yes" : "no"), "sessions=" + (Array.isArray(sessions) ? sessions.length : 0)]);

@@ -1,0 +1,35 @@
+# SafeLinks security audit — free internet / unpaid fees / tampering
+
+Tested on the local copy (backend + Postgres + virtual MikroTik CHR 7.25 + a test phone).
+"Fixed" means the attack was run again after the fix and failed.
+
+| # | Attack | Who | Before | Now |
+|---|--------|-----|--------|-----|
+| 1 | Reseller approves cash/transfer payments in "Pending payments": customer online, no fee | Reseller | No fee recorded | Fee owed on every approval (tested: ₦150 on a 30-day plan) |
+| 2 | List a plan at ₦1, print vouchers, sell for ₦100 cash | Reseller | Fee 5% of ₦1 | Minimum fee per voucher and per day of access, set by Super Admin per plan (default ₦2 / ₦5 per day) |
+| 3 | Change plan price after printing vouchers | Reseller | Fee on new price | Price fixed when printed |
+| 4 | 100% (or 99%) promo code + collect cash in hand | Reseller | No fee | Fee owed on the discounted part |
+| 5 | Bind many devices to one voucher (Clients page) | Reseller | Unlimited, no fee for printed vouchers | Limited to the plan's device count; a printed voucher counts as sold |
+| 6 | Switch an expired voucher or unsold scratch card back on | Reseller | Allowed | Refused |
+| 7 | Read the router admin password (dashboard, setup file) and change the router by hand | Reseller | Shown on dashboard and inside the setup file | Router makes its own password and reports it only to SafeLinks; only Super Admin can see it |
+| 8 | Add a router by hand and get its secret key ("Run installer" manual path) | Reseller | Allowed | Refused; only the SafeLinks setup adds routers |
+| 9 | Block SafeLinks at the modem so disconnect orders never arrive | Reseller | Customers stay online forever | Router watchdog pauses all customers after 3 hours without contact (survives reboot); restores them when contact returns |
+| 10 | Re-pair the router, reconnect, or push logins while service is paused for unpaid fees | Reseller | Several paths put customers back online | Blocked at one central point |
+| 11 | Move the router to a new account to leave fees behind | Reseller | Allowed | Refused while fees are unpaid |
+| 12 | Print vouchers before a fixed licence expires and sell them for months | Reseller | Worked | Unsold printed vouchers stop when the licence lapses, work again on renewal |
+| 13 | Share one paid login through a second router / phone hotspot | Customer | Worked | Blocked (packets leave the router with TTL 1) |
+| 14 | Reach the router's login (Winbox/SSH) from the WiFi without paying | Customer | Open | Closed; telnet, FTP, API, MAC-Winbox, discovery off |
+| 15 | Guess voucher codes | Customer | No limit | Limited per network and per business |
+| 16 | Payment verify accepting less than the price / another provider | Customer | Not checked | Amount, currency and provider must match |
+| 17 | Guess the Super Admin password from many addresses (fake X-Forwarded-For) | Anyone | Limit bypassable | Per-account lock (8 tries / 15 min) and the faked header is ignored |
+| 18 | Forge a login token if JWT_SECRET is missing | Anyone | Public default secret | Random secret in production |
+
+Earlier this session: admin plan editing and the live router list had no login check (fixed).
+
+## What software cannot stop
+- Someone with the router in their hands can hold the reset button. That wipes SafeLinks completely: no portal, no payments, and the router shows offline to Super Admin. They are then running their own WiFi without SafeLinks.
+- A paid customer's device MAC address can be copied by another device on the same WiFi (true of every hotspot).
+- Very technical customers can tunnel slowly through DNS before paying.
+
+## After deploying
+Routers set up before this update still have their old settings (and the old password resellers may have seen). Press **Reset & lock** next to each router in Super Admin → Routers (or the reseller presses "Reset & set up again") to give them the locked setup.

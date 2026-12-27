@@ -241,6 +241,11 @@ export async function migrate() {
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS subaccount_pct REAL;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS printed_held_at BIGINT;
+    ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS sale_price REAL;
+    ALTER TABLE routers ADD COLUMN IF NOT EXISTS admin_pass TEXT;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS min_fee_voucher REAL DEFAULT 2;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS min_fee_day REAL DEFAULT 5;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS fee_pct REAL DEFAULT 0;
     CREATE TABLE IF NOT EXISTS platform_fees (
       id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, source TEXT NOT NULL, ref TEXT,
