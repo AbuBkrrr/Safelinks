@@ -107,10 +107,6 @@ function PortalMockup() {
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}><CheckCircle2 size={18} color={T.success} /><b>Paid ₦500</b></div>
         <div style={{ color: T.sub, marginTop: 2 }}>Customer online in seconds</div>
       </div>
-      <div className="sl-float" style={{ right: -90, bottom: -24 }}>
-        <div style={{ color: T.sub }}>Sent to your bank</div>
-        <div style={{ fontWeight: 800, fontSize: 18, color: T.ink }}>{naira(475)}</div>
-      </div>
     </div>
   );
 }
