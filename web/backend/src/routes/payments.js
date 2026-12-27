@@ -16,7 +16,7 @@ import { enqueueCommandForReseller } from "./router.js";
 import { planDurationMs } from "../planDuration.js";
 import { upsertCustomer, issueVoucher, extendVoucher, walletCredit, afterPaidPurchase } from "../growth.js";
 import { sendMessage, naira } from "../notify.js";
-import { recordFee } from "../fees.js";
+import { recordFee, settleFees } from "../fees.js";
 
 // Helper: generate a short unique reference for a payment intent.
 function makeReference(prefix = "SL") {
@@ -89,6 +89,13 @@ export async function fulfillVoucherPayment(paymentRow, verified) {
 // Helper: after a license payment is confirmed, activate the reseller license.
 async function fulfillLicensePayment(paymentRow) {
   const now = Date.now();
+  if (paymentRow.purpose_kind === "fees") {
+    const rid = paymentRow.reseller_id || paymentRow.user_id;
+    await settleFees(rid, { upTo: Number(paymentRow.time) });
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), `reseller:${rid}`, "payment", "Fees paid", `Thank you. Your SafeLinks fees of ${paymentRow.amount} are paid.`, now, 0, "license");
+    return { fees: true };
+  }
   const plan = paymentRow.plan_id
     ? await db.prepare("SELECT * FROM platform_plans WHERE id = ?").get(paymentRow.plan_id)
     : null;

@@ -154,6 +154,12 @@ export async function resolveAccount(accountNumber, bankCode) {
   return body.data?.account_name || null;
 }
 
+/** Change only the default split SafeLinks keeps from this subaccount. */
+export async function setSubaccountPercent(code, percent) {
+  const { status, body } = await paystackRequest("PUT", `/subaccount/${encodeURIComponent(code)}`, { percentage_charge: percent });
+  if (status !== 200 || !body.status) throw new Error(body.message || `HTTP ${status}`);
+}
+
 export async function upsertSubaccount({ existingCode, businessName, bankCode, accountNumber, platformPercent }) {
   const payload = { business_name: businessName, settlement_bank: bankCode, account_number: accountNumber, percentage_charge: platformPercent };
   const { status, body } = existingCode

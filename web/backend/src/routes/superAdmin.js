@@ -325,7 +325,8 @@ export function registerSuperAdminRoutes(router) {
     await db.prepare("UPDATE license_payment_requests SET status = ?, decided_at = ? WHERE id = ?").run(body.decision, now, params.id);
 
     if (body.decision === "confirmed" && reqRow.kind === "fees") {
-      await db.prepare("UPDATE platform_fees SET status = 'paid', paid_at = ? WHERE payment_request_id = ? AND status = 'owed'").run(now, reqRow.id);
+      const { settleFees } = await import("../fees.js");
+      await settleFees(reqRow.reseller_id, { requestId: reqRow.id });
       await db.prepare("UPDATE resellers SET status = 'active' WHERE id = ? AND status = 'suspended'").run(reqRow.reseller_id);
       await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
         .run(id("pay"), "reseller", reqRow.reseller_id, reqRow.amount, reqRow.method, "completed", now, "Pay-as-you-go fees");

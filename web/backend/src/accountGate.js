@@ -6,6 +6,7 @@
 import { db } from "./db.js";
 import { verifyToken } from "./auth.js";
 import { json } from "./http.js";
+import { feesDue } from "./fees.js";
 
 export async function resellerStanding(resellerId) {
   const r = await db.prepare("SELECT status, subscription_expiry FROM resellers WHERE id = ?").get(resellerId);
@@ -33,6 +34,14 @@ export async function accountGate(req, res, pathname) {
     const p = verifyToken(h.startsWith("Bearer ") ? h.slice(7) : null);
     if (!p || p.role !== "reseller") return false; // normal auth handles it
     const st = await resellerStanding(p.resellerId || p.sub);
+    if (st.ok) {
+      // Pay-as-you-go: yesterday's fees must be settled to use the dashboard today.
+      const due = await feesDue(p.resellerId || p.sub);
+      if (due > 0) {
+        json(res, 403, { error: `Please pay your SafeLinks fees (${due}) from yesterday to continue using the dashboard.`, code: "fees_due", due });
+        return true;
+      }
+    }
     if (!st.ok) {
       json(res, 403, {
         error: st.reason === "suspended"

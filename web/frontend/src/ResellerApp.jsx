@@ -158,6 +158,10 @@ function getExpiryCountdown(expiresAt) {
 
 export default function ResellerApp({ session, onExit, notify }) {
   const [tab, setTab] = useState("growth");
+  // Pay-as-you-go: yesterday's fees unpaid -> only the License tab (to pay).
+  const feesState = useResource(() => http.get("/api/reseller/fees"), []);
+  const feesLocked = !!feesState.data?.locked;
+  useEffect(() => { if (feesLocked && tab !== "license") setTab("license"); }, [feesLocked, tab]);
   const [countdownNow, setCountdownNow] = useState(Date.now());
   const [voucherGenForm, setVoucherGenForm] = useState({ count: 10, planId: "" });
   const [generatedVouchers, setGeneratedVouchers] = useState(null);
@@ -1283,7 +1287,7 @@ export default function ResellerApp({ session, onExit, notify }) {
 
       {tab === "license" && (
         <>
-        <FeesPanel notify={notify} bankInfo={bankInfo.data} />
+        <FeesPanel notify={notify} bankInfo={bankInfo.data} onChange={() => feesState.refetch()} />
         <Panel title="License & subscription">
           {license.loading ? <Loading /> : license.data && (
             <>
@@ -1643,13 +1647,14 @@ function SyncStatusBanner({ onSynced }) {
 
 // Pay-as-you-go: SafeLinks' share of sales. Online sales are split by
 // Paystack automatically; cash sales are owed and paid here.
-function FeesPanel({ notify, bankInfo }) {
+function FeesPanel({ notify, bankInfo, onChange }) {
   const fees = useResource(() => http.get("/api/reseller/fees"), []);
+  const refresh = () => { fees.refetch(); onChange?.(); };
   const [ref, setRef] = useState("");
   const f = fees.data;
   if (!f || !(f.feePct > 0 || f.owed > 0)) return null;
   const naira = (n) => "₦" + Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
-  const daysLeft = f.suspendAt ? Math.max(0, Math.ceil((f.suspendAt - Date.now()) / 86400000)) : null;
+
   return (
     <div style={{ marginBottom: 14 }}>
     <Panel title={`Pay as you go · ${f.feePct}% of each sale`}>
@@ -1658,8 +1663,13 @@ function FeesPanel({ notify, bankInfo }) {
         <StatCard icon={CheckCircle2} label="SafeLinks fees paid this month" value={naira(f.monthCollected)} tone={T.success} />
         <StatCard icon={AlertCircle} label="Fees owed (cash sales)" value={naira(f.owed)} tone={f.owed > 0 ? T.warning : T.success} />
       </div>
+      {f.locked && (
+        <div style={{ background: `${T.danger}12`, border: `1px solid ${T.danger}55`, borderRadius: 10, padding: 12, fontSize: 13.5, marginBottom: 12, color: T.ink }}>
+          <b>Your dashboard is paused</b> until yesterday's fees of <b>{naira(f.dueNow)}</b> are paid. Your customers stay connected and can still buy.
+        </div>
+      )}
       <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, marginBottom: 10 }}>
-        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (printed vouchers, scratch cards): the {f.feePct}% is added here for you to pay.
+        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (each printed voucher when it is first used, scratch cards): the {f.feePct}% is added here. Pay each day's fees by the next day to keep your dashboard open.
       </div>
       {f.pendingPayment ? (
         <div style={{ background: `${T.warning}12`, border: `1px solid ${T.warning}44`, borderRadius: 10, padding: 12, fontSize: 13 }}>
@@ -1667,14 +1677,20 @@ function FeesPanel({ notify, bankInfo }) {
         </div>
       ) : f.owed > 0 && (
         <div style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: 12 }}>
-          <div style={{ fontSize: 13, marginBottom: 8 }}>
-            Please pay <b>{naira(f.owed)}</b>{daysLeft != null && <> within <b>{daysLeft} day{daysLeft === 1 ? "" : "s"}</b> to keep your account active</>}.
-            {bankInfo?.bank_account_number && <> Transfer to <b>{bankInfo.bank_name}</b> · {bankInfo.bank_account_number} · {bankInfo.bank_account_name}.</>}
+          <div style={{ fontSize: 13, marginBottom: 10 }}>
+            You owe <b>{naira(f.owed)}</b>{f.dueNow > 0 ? <> (<b>{naira(f.dueNow)}</b> from before today)</> : <> from today's cash sales, due by tomorrow</>}.
+          </div>
+          <Btn onClick={async () => {
+            try { const r = await http.post("/api/reseller/fees/pay-online", {}); window.location.href = r.checkoutUrl; }
+            catch (e) { notify(e.message); }
+          }}>Pay {naira(f.owed)} now (card or transfer)</Btn>
+          <div style={{ fontSize: 12, color: T.sub, margin: "12px 0 6px" }}>
+            Or pay by bank transfer{bankInfo?.bank_account_number && <> to <b>{bankInfo.bank_name}</b> · {bankInfo.bank_account_number} · {bankInfo.bank_account_name}</>}, then enter the reference:
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <input style={{ ...inputStyle, maxWidth: 260 }} placeholder="Transfer reference" value={ref} onChange={(e) => setRef(e.target.value)} />
             <Btn disabled={!ref.trim()} onClick={async () => {
-              try { const r = await http.post("/api/reseller/fees/pay", { reference: ref.trim() }); notify(`Payment of ${naira(r.amount)} sent for confirmation.`); setRef(""); fees.refetch(); }
+              try { const r = await http.post("/api/reseller/fees/pay", { reference: ref.trim() }); notify(`Payment of ${naira(r.amount)} sent for confirmation.`); setRef(""); refresh(); }
               catch (e) { notify(e.message); }
             }}>I have paid</Btn>
           </div>

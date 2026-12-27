@@ -1,4 +1,4 @@
-import { resellerFeePct, feeOf, recordFee } from "../fees.js";
+import { resellerFeePct, feeOf, recordFee, syncSubaccountSplit } from "../fees.js";
 import { db, id } from "../db.js";
 import { json } from "../http.js";
 import { rateLimitByIp } from "../rateLimit.js";
@@ -333,6 +333,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
     if (String(rrow.currency || "NGN").toUpperCase() !== "NGN") return json(res, 400, { error: "Instant transfer is only available in NGN" });
     const ck = await prepareCheckout(resellerId, body || {}, "Instant Transfer");
+    await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });
     if (ck.free) return json(res, 200, { ok: true, free: true, reference: ck.reference, ...ck.quote });
     try {
@@ -387,6 +388,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const rrow = await db.prepare("SELECT currency, paystack_subaccount FROM resellers WHERE id=?").get(resellerId);
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
     const ck = await prepareCheckout(resellerId, body || {}, "Card");
+    await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });
     if (ck.free) return json(res, 200, { ok: true, free: true, reference: ck.reference });
     const gws = listEnabledProviders();

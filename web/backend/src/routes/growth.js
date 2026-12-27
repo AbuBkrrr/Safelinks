@@ -16,7 +16,6 @@ function reseller(req, res) {
   return a.user.resellerId;
 }
 
-const PLATFORM_FEE_PCT = () => Number(process.env.PLATFORM_FEE_PCT || 5);
 const DAY = 86400e3;
 
 /** Revenue figures used by the dashboard and the daily summary message. */
@@ -65,7 +64,7 @@ export function registerGrowthRoutes(router) {
     const r = await db.prepare(`SELECT notify_phone, trial_enabled, trial_minutes, loyalty_every, referral_reward_minutes,
       happy_hour_start, happy_hour_end, happy_hour_pct, daily_summary, payout_bank_code, payout_account_number, payout_account_name, paystack_subaccount
       FROM resellers WHERE id = ?`).get(rid);
-    json(res, 200, { ...r, smsProvider: providerConfigured(), paystack: paystack.isEnabled(), platformFeePct: PLATFORM_FEE_PCT() });
+    json(res, 200, { ...r, smsProvider: providerConfigured(), paystack: paystack.isEnabled(), platformFeePct: await (await import("../fees.js")).resellerFeePct(rid) });
   });
 
   router.put("/api/reseller/growth-settings", async (req, res, { body }) => {
@@ -97,10 +96,13 @@ export function registerGrowthRoutes(router) {
     const r = await db.prepare("SELECT company_name, paystack_subaccount FROM resellers WHERE id = ?").get(rid);
     try {
       const accountName = await paystack.resolveAccount(acct, bankCode);
-      const code = await paystack.upsertSubaccount({ existingCode: r.paystack_subaccount, businessName: r.company_name, bankCode, accountNumber: acct, platformPercent: PLATFORM_FEE_PCT() });
+      const { resellerFeePct } = await import("../fees.js");
+      const pct = await resellerFeePct(rid);
+      const code = await paystack.upsertSubaccount({ existingCode: r.paystack_subaccount, businessName: r.company_name, bankCode, accountNumber: acct, platformPercent: pct });
+      await db.prepare("UPDATE resellers SET subaccount_pct = ? WHERE id = ?").run(pct, rid);
       await db.prepare("UPDATE resellers SET paystack_subaccount = ?, payout_bank_code = ?, payout_account_number = ?, payout_account_name = ? WHERE id = ?")
         .run(code, bankCode, acct, accountName, rid);
-      json(res, 200, { ok: true, accountName, subaccount: code, platformFeePct: PLATFORM_FEE_PCT() });
+      json(res, 200, { ok: true, accountName, subaccount: code, platformFeePct: pct });
     } catch (e) { json(res, 400, { error: e.message || "Could not set up payouts" }); }
   });
 

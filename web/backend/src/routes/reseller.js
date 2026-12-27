@@ -793,6 +793,30 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     json(res, 200, { ...(await feeSummary(resellerId)), recent, pendingPayment: pending || null });
   });
 
+  // Pay owed fees online (card / transfer via Paystack): unlocks at once.
+  router.post("/api/reseller/fees/pay-online", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const paystack = await import("../payments/paystack.js");
+    if (!paystack.isEnabled()) return json(res, 400, { error: "Online payment is not available. Pay by bank transfer." });
+    const r = await db.prepare("SELECT company_name, email FROM resellers WHERE id = ?").get(resellerId);
+    const now = Date.now();
+    const owed = await db.prepare("SELECT COALESCE(SUM(fee_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL AND created_at <= ?").get(resellerId, now);
+    const amount = Math.round(Number(owed.t) * 100) / 100;
+    if (!(amount >= 1)) return json(res, 400, { error: "You have no fees to pay" });
+    const reference = "FEE-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+    await db.prepare(`INSERT INTO payments (id,user_type,user_id,reseller_id,amount,method,status,reference,currency,customer_email,time,note,purpose_kind)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id("p"), "reseller", resellerId, resellerId, amount, "online:paystack", "pending", reference, "NGN", r.email, now, "Pay-as-you-go fees", "fees");
+    try {
+      const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+      const init = await paystack.initiatePayment({ amountMajor: amount, currency: "NGN", email: r.email, reference,
+        callbackUrl: `${app}/payment-callback`, metadata: { purpose: "fees", reseller_id: resellerId } });
+      json(res, 200, { ok: true, amount, reference, checkoutUrl: init.authorizationUrl });
+    } catch (e) {
+      await db.prepare("UPDATE payments SET status = 'failed' WHERE reference = ?").run(reference);
+      json(res, 502, { error: e.message || "Could not start the payment" });
+    }
+  });
+
   // Owed fees are paid by bank transfer, confirmed by Super Admin like a
   // licence payment.
   router.post("/api/reseller/fees/pay", async (req, res, { body }) => {
@@ -803,6 +827,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     if (existing) return json(res, 409, { error: "A payment is already waiting for confirmation" });
     const r = await db.prepare("SELECT company_name, subscription_plan FROM resellers WHERE id = ?").get(resellerId);
     const owed = await db.prepare("SELECT COALESCE(SUM(fee_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").get(resellerId);
+    // (Submitting a transfer reference unlocks the dashboard while Super Admin
+    // checks it; a rejected reference locks it again.)
     const amount = Math.round(Number(owed.t) * 100) / 100;
     if (!(amount > 0)) return json(res, 400, { error: "You have no fees to pay" });
     const now = Date.now(), reqId = id("lp");
