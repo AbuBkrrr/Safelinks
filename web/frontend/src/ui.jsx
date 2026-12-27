@@ -482,7 +482,7 @@ export function Shell({ roleLabel, roleIcon: RoleIcon, tone, identity, tabs, act
    voice note right in the browser via MediaRecorder — useful for
    anyone who'd rather explain a WiFi problem out loud than type it.
    `onUpload` — async (file: File|Blob, mimeType, filename) => { url }.
-   Once attached, shows a small "attached" chip with a remove (Ã—). */
+   Once attached, shows a small "attached" chip with a remove (×). */
 export function AttachmentPicker({ onUpload, attachmentUrl, setAttachmentUrl, lang = "en" }) {
   const fileInputRef = React.useRef(null);
   const mediaRecorderRef = React.useRef(null);
