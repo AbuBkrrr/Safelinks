@@ -52,6 +52,7 @@ async function lookupGeo(ip) {
 export function registerSuperAdminRoutes(router) {
   // ── License plans CRUD — Super Admin manages tier features + limits ──
   router.get("/api/admin/plans", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare("SELECT * FROM platform_plans ORDER BY id ASC").all();
     return json(res, 200, {
       plans: rows.map(r => ({
@@ -68,6 +69,7 @@ export function registerSuperAdminRoutes(router) {
   });
 
   router.put("/api/admin/plans/:id", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
     const b = body || {};
     try {
       await db.prepare(`UPDATE platform_plans SET
@@ -96,6 +98,7 @@ export function registerSuperAdminRoutes(router) {
   });
 
   router.post("/api/admin/plans", async (req, res, { body }) => {
+    if (!requireSuperAdmin(req, res)) return;
     const b = body || {};
     if (!b.id || !b.name) return json(res, 400, { error: "id and name required" });
     await db.prepare(`INSERT INTO platform_plans (id, name, description, monthly_price_ngn, yearly_price_ngn, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features)
@@ -133,6 +136,7 @@ export function registerSuperAdminRoutes(router) {
 
   // GET /api/admin/routers/live — per-router metrics + connection status
   router.get("/api/admin/routers/live", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare(`
       SELECT r.router_id, r.reseller_id, r.model, r.firmware, r.last_check_in, r.status,
              m.cpu_load, m.ram_used, m.ram_total, m.uptime_seconds, m.active_user_count, m.updated_at,
