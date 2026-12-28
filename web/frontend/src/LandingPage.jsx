@@ -171,6 +171,26 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
   useEffect(() => {
     fetch("/api/plans/public?currency=NGN").then((r) => r.json()).then((d) => setPlans(Array.isArray(d) ? d : d.plans || [])).catch(() => {});
     document.title = "SafeLinks · Start your own WiFi business";
+    // Count the visit in Super Admin > Marketing as "Homepage". A tracked
+    // link opened in the last 30 days keeps the credit for any signup.
+    if (window.__slHomeVisit) return; window.__slHomeVisit = true;
+    let did = "";
+    try {
+      did = localStorage.getItem("sl_did");
+      if (!did) { did = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/-/g, ""); localStorage.setItem("sl_did", did); }
+    } catch (_) {}
+    const q = new URLSearchParams(location.search);
+    fetch("/api/mkt/visit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "home", deviceId: did, screen: `${screen.width}x${screen.height}`,
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone, lang: navigator.language, referrer: document.referrer || null,
+        utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") } }) })
+      .then((r) => r.json()).then((v) => {
+        try {
+          const prev = JSON.parse(localStorage.getItem("sl_mkt") || "null");
+          if (!prev || prev.slug === "home" || Date.now() - Number(prev.at) > 30 * 86400e3)
+            localStorage.setItem("sl_mkt", JSON.stringify({ slug: "home", deviceKey: v.deviceKey, at: Date.now() }));
+        } catch (_) {}
+      }).catch(() => {});
   }, []);
   const payg = useMemo(() => plans.find((p) => p.billing_type === "percent" && p.fee_pct > 0), [plans]);
   const fixed = useMemo(() => plans.filter((p) => p.billing_type !== "percent" && Number(p.price) > 0).sort((a, b) => a.price - b.price), [plans]);

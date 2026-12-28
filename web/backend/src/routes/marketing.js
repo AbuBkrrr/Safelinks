@@ -188,7 +188,7 @@ export function registerMarketingRoutes(router) {
     const label = clean(body?.label, 80);
     if (!label) return json(res, 400, { error: "Give the link a name, e.g. 'Lagos flyers' or 'WhatsApp status'" });
     const base = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "link";
-    let slug = base;
+    let slug = base === "home" ? "home-link" : base; // "home" is the homepage
     for (let i = 0; i < 5 && (await db.prepare("SELECT 1 FROM mkt_links WHERE slug = ?").get(slug)); i++) slug = `${base}-${crypto.randomBytes(2).toString("hex")}`;
     await db.prepare("INSERT INTO mkt_links (id,slug,label,channel,campaign,created_at) VALUES (?,?,?,?,?,?)")
       .run(id("mk"), slug, label, clean(body?.channel, 30) || "other", clean(body?.campaign, 80), Date.now());
@@ -210,7 +210,7 @@ export function registerMarketingRoutes(router) {
     const leads = await db.prepare("SELECT slug, device_key FROM mkt_leads WHERE created_at >= ?").all(since);
     const signups = await db.prepare("SELECT mkt_slug, status FROM resellers WHERE mkt_slug IS NOT NULL AND created_at >= ?").all(since);
     const links = await db.prepare("SELECT * FROM mkt_links WHERE archived = 0").all();
-    const labelOf = (slug) => links.find((l) => l.slug === slug)?.label || (slug ? slug : NO_LABEL);
+    const labelOf = (slug) => links.find((l) => l.slug === slug)?.label || (slug === "home" ? "Homepage (safelinks.com.ng)" : slug ? slug : NO_LABEL);
 
     const per = {};
     const row = (slug) => (per[slug] ||= { slug, label: labelOf(slug), channel: links.find((l) => l.slug === slug)?.channel || null, opens: 0, devices: new Set(), leads: 0, signups: 0, paid: 0, deviceOpens: {} });
