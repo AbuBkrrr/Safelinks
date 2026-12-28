@@ -166,15 +166,18 @@ export default function MarketingTab({ showToast = () => {} }) {
             <Btn size="sm" variant="outline" onClick={() => download("opens")}><Download size={12} /> CSV</Btn></div>}>
             {opens.loading ? <Loading /> : (opens.data?.opens || []).length === 0 ? <EmptyRow text="No opens yet" /> : (
               <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                <thead><tr style={{ textAlign: "left", color: T.sub }}>{["When", "Link", "Device", "Same or new?", "Location", "Phone / browser", "Language", "Came from"].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
+                <thead><tr style={{ textAlign: "left", color: T.sub }}>{["When", "Link", "Device", "Same or new?", "Location", "Device type", "Operating system", "Phone / browser", "Language", "Came from"].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
                 <tbody>{opens.data.opens.map((o, i) => (
                   <tr key={i} style={{ borderTop: `1px solid ${T.border}` }}>
                     <td style={{ padding: 8, whiteSpace: "nowrap" }}>{timeAgo(o.at)}</td>
                     <td style={{ padding: 8 }}>{o.label}</td>
                     <td style={{ padding: 8 }}><span style={{ display: "inline-block", minWidth: 26, textAlign: "center", borderRadius: 999, background: T.bg, fontWeight: 700, padding: "2px 6px" }}>#{o.deviceNo}</span></td>
                     <td style={{ padding: 8 }}><Badge tone={o.newDevice ? (T.success) : (T.warning)}>{o.tag}</Badge></td>
-                    <td style={{ padding: 8 }}>{flag(o.country)} {[o.city, cname(o.country)].filter(Boolean).join(", ")}<div style={{ fontSize: 11, color: T.sub }}>{o.timezone}</div></td>
-                    <td style={{ padding: 8 }}>{o.device}<div style={{ fontSize: 11, color: T.sub }}>{[o.browser, o.type, o.screen].filter(Boolean).join(" · ")}</div></td>
+                    <td style={{ padding: 8 }}>{flag(o.country)} {[o.city, o.region, cname(o.country)].filter(Boolean).join(", ") || "Unknown"}
+                      <div style={{ fontSize: 11, color: T.sub }}>{o.timezone}{o.lat != null && <> · <a href={`https://www.google.com/maps?q=${o.lat},${o.lon}`} target="_blank" rel="noreferrer" style={{ color: T.primary }}>map (approx.)</a></>}</div></td>
+                    <td style={{ padding: 8, textTransform: "capitalize" }}>{o.type || "-"}</td>
+                    <td style={{ padding: 8, whiteSpace: "nowrap" }}>{[o.os, o.osVersion].filter(Boolean).join(" ") || "-"}</td>
+                    <td style={{ padding: 8 }}>{o.model || "Model hidden"}<div style={{ fontSize: 11, color: T.sub }}>{[o.browser, o.screen].filter(Boolean).join(" · ")}</div></td>
                     <td style={{ padding: 8 }}>{o.lang}</td><td style={{ padding: 8 }}>{o.source || "Direct / QR"}</td>
                   </tr>))}</tbody></table></div>)}
           </Panel>)}
@@ -184,7 +187,9 @@ export default function MarketingTab({ showToast = () => {} }) {
             <Panel title="Countries"><Bars rows={d.countries} max={15} fmt={(k) => `${flag(k)} ${cname(k)}`} /></Panel>
             <Panel title="Cities"><Bars rows={d.cities} max={15} /></Panel>
             <Panel title="Phones & devices"><Bars rows={d.devices} /></Panel>
+            <Panel title="Device type"><Bars rows={d.deviceTypes} fmt={(k) => k.charAt(0).toUpperCase() + k.slice(1)} /></Panel>
             <Panel title="Operating system"><Bars rows={d.os} /></Panel>
+            <Panel title="Operating system version"><Bars rows={d.osVersions} max={10} /></Panel>
             <Panel title="Browser / app"><Bars rows={d.browsers} /></Panel>
             <Panel title="Languages (write ads in these)"><Bars rows={d.languages} /></Panel>
             <Panel title="Best hours to post (WAT)">

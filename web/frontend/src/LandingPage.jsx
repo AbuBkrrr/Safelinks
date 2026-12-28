@@ -180,10 +180,10 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
       if (!did) { did = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/-/g, ""); localStorage.setItem("sl_did", did); }
     } catch (_) {}
     const q = new URLSearchParams(location.search);
-    fetch("/api/mkt/visit", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slug: "home", deviceId: did, screen: `${screen.width}x${screen.height}`,
+    (async () => ({ hints: await (async () => { try { const d = navigator.userAgentData; return d ? await d.getHighEntropyValues(["model", "platformVersion"]) : {}; } catch (_) { return {}; } })(), }))().then(({ hints }) => fetch("/api/mkt/visit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug: "home", deviceId: did, hints, screen: `${screen.width}x${screen.height}`,
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone, lang: navigator.language, referrer: document.referrer || null,
-        utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") } }) })
+        utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") } }) }))
       .then((r) => r.json()).then((v) => {
         try {
           const prev = JSON.parse(localStorage.getItem("sl_mkt") || "null");

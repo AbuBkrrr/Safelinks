@@ -77,9 +77,9 @@ export default function PitchPage({ slug = "" }) {
     if (window.__slVisitSent === slug) return; // React dev double-run
     window.__slVisitSent = slug;
     const q = new URLSearchParams(location.search);
-    fetch(`${BASE}/api/mkt/visit`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slug, deviceId: did, ...sig, referrer: document.referrer || null,
-        utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") } }) })
+    (async () => ({ hints: await (async () => { try { const d = navigator.userAgentData; return d ? await d.getHighEntropyValues(["model", "platformVersion"]) : {}; } catch (_) { return {}; } })(), }))().then(({ hints }) => fetch(`${BASE}/api/mkt/visit`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slug, deviceId: did, ...sig, hints, referrer: document.referrer || null,
+        utm: { source: q.get("utm_source"), medium: q.get("utm_medium"), campaign: q.get("utm_campaign") } }) }))
       .then((r) => r.json()).then((v) => {
         setVisit(v);
         try { localStorage.setItem("sl_mkt", JSON.stringify({ slug, deviceKey: v.deviceKey, at: Date.now() })); } catch (_) {}

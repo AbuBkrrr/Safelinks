@@ -46,6 +46,7 @@ export async function migrateMarketing() {
       message TEXT, country TEXT, city TEXT, status TEXT NOT NULL DEFAULT 'new', created_at BIGINT
     );
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_slug TEXT;
+    ALTER TABLE mkt_visits ADD COLUMN IF NOT EXISTS os_version TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_device_key TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS meta_pixel_id TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS ga_measurement_id TEXT;
@@ -91,7 +92,14 @@ export function parseUA(ua = "") {
   else if (/CriOS|Chrome/.test(u)) browser = "Chrome";
   else if (/Safari/.test(u)) browser = "Safari";
   if (inApp) browser = `${inApp} in-app`;
-  return { os, model, type, browser, inApp };
+  let osVersion = null, vm;
+  if ((vm = u.match(/Android ([\d.]+)/))) osVersion = vm[1];
+  else if ((vm = u.match(/OS (\d+)_(\d+)(?:_\d+)? like Mac OS X/))) osVersion = `${vm[1]}.${vm[2]}`;
+  else if (/Windows NT 10/.test(u)) osVersion = "10/11";
+  else if ((vm = u.match(/Windows NT ([\d.]+)/))) osVersion = { "6.3": "8.1", "6.2": "8", "6.1": "7" }[vm[1]] || vm[1];
+  // Chrome on Android now hides the phone model ("K"): treat as unknown.
+  if (model && /^(K|Android)$/.test(model)) model = null;
+  return { os, osVersion, model, type, browser, inApp };
 }
 
 // Device key: the browser's random ID, or a hashed signature fallback.
@@ -148,11 +156,20 @@ export function registerMarketingRoutes(router) {
     }
     const openNo = Number(prev?.n || 0) + 1;
     const ip = clientIp(req), g = geo(ip), p = parseUA(ua), u = b.utm || {};
-    await db.prepare(`INSERT INTO mkt_visits (id,slug,device_key,device_no,open_no,new_device,ip_prefix,country,region,city,lat,lon,timezone,lang,ua,os,browser,device_type,model,screen,referrer,in_app,utm_source,utm_medium,utm_campaign,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    // Chrome sends the real model and OS version when asked (client hints).
+    const h = b.hints || {};
+    if (clean(h.model, 60)) p.model = clean(h.model, 60);
+    if (clean(h.platformVersion, 20)) {
+      const pv = clean(h.platformVersion, 20), major = Number(pv.split(".")[0]);
+      if (p.os === "Windows") p.osVersion = major >= 13 ? "11" : "10";
+      else if (p.os === "Android") p.osVersion = pv.replace(/(\.0)+$/, "");
+      else if (p.os === "macOS") p.osVersion = pv.split(".").slice(0, 2).join(".");
+    }
+    await db.prepare(`INSERT INTO mkt_visits (id,slug,device_key,device_no,open_no,new_device,ip_prefix,country,region,city,lat,lon,timezone,lang,ua,os,browser,device_type,model,screen,referrer,in_app,utm_source,utm_medium,utm_campaign,created_at,os_version)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id("mv"), slug, key, deviceNo, openNo, newDevice, ip ? ipPrefix(ip) : null, g.country || null, g.region || null, g.city || null,
       g.lat ?? null, g.lon ?? null, clean(b.tz, 64), clean(b.lang, 16), clean(ua, 400), p.os, p.browser, p.type, clean(p.model, 60),
-      clean(b.screen, 20), clean(b.referrer, 300), p.inApp, clean(u.source, 60), clean(u.medium, 60), clean(u.campaign, 80), Date.now());
+      clean(b.screen, 20), clean(b.referrer, 300), p.inApp, clean(u.source, 60), clean(u.medium, 60), clean(u.campaign, 80), Date.now(), p.osVersion || null);
     return { deviceNo, openNo, newDevice: !!newDevice, country: g.country || null, city: g.city || null };
     });
     const s = await db.prepare("SELECT meta_pixel_id, ga_measurement_id, reseller_trial_days FROM integration_settings WHERE id = 'singleton'").get();
@@ -235,7 +252,7 @@ export function registerMarketingRoutes(router) {
       totals: { opens: visits.length, devices: uniqDevices, repeatOpens: visits.length - uniqDevices, leads: leads.length, signups: signups.length, paid: signups.filter((s) => s.status === "active").length },
       links: linksOut,
       countries: count(visits, (v) => v.country), cities: count(visits, (v) => (v.city ? `${v.city}, ${v.country}` : v.country)).slice(0, 15),
-      devices: count(visits, (v) => v.model || v.os).slice(0, 15), os: count(visits, (v) => v.os), browsers: count(visits, (v) => v.browser),
+      devices: count(visits, (v) => v.model || v.os).slice(0, 15), os: count(visits, (v) => v.os), osVersions: count(visits, (v) => [v.os, v.os_version].filter(Boolean).join(" ")).slice(0, 15), browsers: count(visits, (v) => v.browser),
       deviceTypes: count(visits, (v) => v.device_type), languages: count(visits, (v) => (v.lang || "").split("-")[0]),
       sources: count(visits, (v) => v.in_app || v.utm_source || (v.referrer ? (() => { try { return new URL(v.referrer).hostname; } catch { return "link"; } })() : "Direct / QR")),
       byHour: byHour.map((n, hour) => ({ hour, n })),
@@ -255,7 +272,7 @@ export function registerMarketingRoutes(router) {
       deviceNo: v.device_no, openNo: v.open_no, newDevice: !!v.new_device,
       tag: v.new_device ? "New device" : `Same device · open #${v.open_no}`,
       country: v.country, city: v.city, region: v.region, timezone: v.timezone, lang: v.lang,
-      device: v.model || v.os, os: v.os, browser: v.browser, type: v.device_type, screen: v.screen, source: v.in_app || v.utm_source || null,
+      device: v.model || v.os, model: v.model, os: v.os, osVersion: v.os_version, lat: v.lat, lon: v.lon, browser: v.browser, type: v.device_type, screen: v.screen, source: v.in_app || v.utm_source || null,
     })) });
   });
 
@@ -293,7 +310,7 @@ export function registerMarketingRoutes(router) {
     if (!superAdmin(req, res)) return;
     const rows = params.what === "leads"
       ? await db.prepare("SELECT created_at, name, phone, email, company, country, city, status, slug, message FROM mkt_leads ORDER BY created_at DESC").all()
-      : await db.prepare("SELECT created_at, slug, device_no, open_no, new_device, country, region, city, model, os, browser, device_type, lang, timezone, in_app, utm_source, utm_medium, utm_campaign FROM mkt_visits ORDER BY created_at DESC LIMIT 50000").all();
+      : await db.prepare("SELECT created_at, slug, device_no, open_no, new_device, country, region, city, lat, lon, model, os, os_version, browser, device_type, lang, timezone, in_app, utm_source, utm_medium, utm_campaign FROM mkt_visits ORDER BY created_at DESC LIMIT 50000").all();
     const cols = rows[0] ? Object.keys(rows[0]) : ["empty"];
     const esc = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const csv = [cols.join(","), ...rows.map((r) => cols.map((c) => esc(c === "created_at" ? new Date(Number(r[c])).toISOString() : r[c])).join(","))].join("\n");
