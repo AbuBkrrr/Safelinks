@@ -45,6 +45,34 @@ async function download(what) {
   a.href = URL.createObjectURL(blob); a.download = `safelinks-${what}.csv`; a.click();
 }
 
+// Turns a CSV/Excel export or a pasted list into contacts. Uses the header
+// row when there is one (name, email, phone, company); otherwise picks the
+// email and phone out of each line and keeps the rest as the name.
+export function parseContacts(text) {
+  const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const delim = [",", ";", "\t"].sort((a, b) => lines[0].split(b).length - lines[0].split(a).length)[0];
+  const split = (l) => l.split(delim).map((c) => c.trim().replace(/^"|"$/g, ""));
+  const head = split(lines[0]).map((h) => h.toLowerCase());
+  const col = (re) => head.findIndex((h) => re.test(h));
+  const ci = { name: col(/name|full/), email: col(/e-?mail/), phone: col(/phone|mobile|whatsapp|tel|number/), company: col(/company|business|organi/) };
+  const out = [];
+  if (ci.email >= 0 || ci.phone >= 0) {
+    for (const l of lines.slice(1)) {
+      const c = split(l), g = (k) => (ci[k] >= 0 ? c[ci[k]] || "" : "");
+      out.push({ name: g("name"), email: g("email"), phone: g("phone"), company: g("company") });
+    }
+  } else {
+    for (const l of lines) {
+      const email = (l.match(/[^\s,;<>"]+@[^\s,;<>"]+\.[a-z]{2,}/i) || [""])[0];
+      const phone = (l.replace(email, "").match(/\+?\d[\d\s-]{6,}\d/) || [""])[0].replace(/[\s-]/g, "");
+      const name = l.replace(email, "").replace(/\+?\d[\d\s-]{6,}\d/, "").replace(/[,;\t<>"]+/g, " ").trim();
+      out.push({ name, email, phone, company: "" });
+    }
+  }
+  return out.filter((r) => r.email || r.phone);
+}
+
 export default function MarketingTab({ showToast = () => {} }) {
   const [days, setDays] = useState(30);
   const [view, setView] = useState("overview");
@@ -56,6 +84,9 @@ export default function MarketingTab({ showToast = () => {} }) {
   const [nl, setNl] = useState({ label: "", channel: "whatsapp", campaign: "" });
   const [qr, setQr] = useState(null);
   const [bulk, setBulk] = useState({ message: "", status: "new" });
+  const [imp, setImp] = useState({ text: "", source: "", consent: false, busy: false });
+  const [mail, setMail] = useState({ subject: "", message: "Hi {name},\n\n", status: "all", busy: false });
+  const parsed = parseContacts(imp.text);
   const [px, setPx] = useState(null);
   const reloadAll = () => { reloadOv(); reloadOpens(); reloadLeads(); };
 
@@ -202,7 +233,37 @@ export default function MarketingTab({ showToast = () => {} }) {
           </div>)}
 
         {view === "leads" && (<>
-          <Panel title="Leads from the demo form" action={<Btn size="sm" variant="outline" onClick={() => download("leads")}><Download size={12} /> CSV</Btn>}>
+          <Panel title="Upload leads" style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 13, color: T.sub, marginBottom: 10, lineHeight: 1.5 }}>
+              Choose a CSV file (in Excel or Google Sheets: File → Save as / Download → CSV), or paste emails and phone numbers, one person per line.
+              Columns named name, email, phone and company are picked up automatically. People already in your leads are skipped.
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 10 }}>
+              <Field label="File (.csv or .txt)"><input type="file" accept=".csv,.txt,text/csv,text/plain" style={inputStyle}
+                onChange={(e) => { const f = e.target.files?.[0]; if (!f) return; f.text().then((t) => setImp((x) => ({ ...x, text: t, source: x.source || f.name.replace(/\.[^.]+$/, "") }))); }} /></Field>
+              <Field label="Name this list"><input style={inputStyle} value={imp.source} placeholder="e.g. Kano hostel owners" onChange={(e) => setImp({ ...imp, source: e.target.value })} /></Field>
+            </div>
+            <Field label="Or paste here"><textarea style={{ ...inputStyle, minHeight: 90, fontFamily: "monospace", fontSize: 12 }} value={imp.text}
+              placeholder={"Amina Bello, amina@example.com, 08031234567\nmusa@example.com\n08029876543"} onChange={(e) => setImp({ ...imp, text: e.target.value })} /></Field>
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, margin: "8px 0 10px" }}>
+              <input type="checkbox" checked={imp.consent} onChange={(e) => setImp({ ...imp, consent: e.target.checked })} style={{ marginTop: 3 }} />
+              <span>These people agreed to hear from SafeLinks (for example they gave you their contact at an event, or are existing customers). Nigerian data-protection law requires this.</span>
+            </label>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <Btn disabled={!parsed.length || !imp.consent || imp.busy} onClick={async () => {
+                setImp({ ...imp, busy: true });
+                try {
+                  const r = await http.post("/api/admin/marketing/leads/import", { rows: parsed, source: imp.source, consent: imp.consent });
+                  showToast(`Added ${r.added} · ${r.duplicates} already in your leads${r.invalid ? ` · ${r.invalid} without a valid email or phone` : ""}`);
+                  setImp({ text: "", source: "", consent: false, busy: false }); reloadLeads();
+                } catch (e) { showToast(e.message, "error"); setImp((x) => ({ ...x, busy: false })); }
+              }}><UserPlus size={13} /> Upload {parsed.length ? `${parsed.length} contacts` : ""}</Btn>
+              {parsed.length > 0 && <span style={{ fontSize: 12, color: T.sub }}>
+                {parsed.filter((r) => r.email).length} with email · {parsed.filter((r) => r.phone).length} with phone
+                {parsed[0] && <> · first: {[parsed[0].name, parsed[0].email, parsed[0].phone].filter(Boolean).join(", ")}</>}</span>}
+            </div>
+          </Panel>
+          <Panel title="Leads (demo form and uploaded lists)" action={<Btn size="sm" variant="outline" onClick={() => download("leads")}><Download size={12} /> CSV</Btn>}>
             {(leads.data?.leads || []).length === 0 ? <EmptyRow text="No leads yet" /> : (
               <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
                 <thead><tr style={{ textAlign: "left", color: T.sub }}>{["When", "Name", "Contact", "Where", "Link", "This device opened the page", "Status", ""].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
@@ -211,11 +272,11 @@ export default function MarketingTab({ showToast = () => {} }) {
                     <td style={{ padding: 8, whiteSpace: "nowrap" }}>{timeAgo(Number(l.created_at))}</td>
                     <td style={{ padding: 8 }}><b>{l.name}</b><div style={{ fontSize: 11.5, color: T.sub }}>{l.company}</div>{l.message && <div style={{ fontSize: 11.5, color: T.sub, maxWidth: 220 }}>"{l.message}"</div>}</td>
                     <td style={{ padding: 8 }}>{l.phone}<div style={{ fontSize: 11.5, color: T.sub }}>{l.email}</div></td>
-                    <td style={{ padding: 8 }}>{flag(l.country)} {[l.city, cname(l.country)].filter(Boolean).join(", ")}</td>
-                    <td style={{ padding: 8 }}>{l.label || (l.slug || "(no label)")}</td>
+                    <td style={{ padding: 8 }}>{l.country ? <>{flag(l.country)} {[l.city, cname(l.country)].filter(Boolean).join(", ")}</> : <span style={{ color: T.sub }}>-</span>}</td>
+                    <td style={{ padding: 8 }}>{l.label || l.source || l.slug || "(no label)"}</td>
                     <td style={{ padding: 8 }}><b>{Number(l.device_opens) || 0}×</b></td>
                     <td style={{ padding: 8 }}><select value={l.status} style={{ ...inputStyle, width: "auto", padding: "4px 6px" }} onChange={async (e) => { await http.put(`/api/admin/marketing/leads/${l.id}`, { status: e.target.value }); reloadLeads(); }}>
-                      {["new", "contacted", "demo booked", "converted", "lost"].map((s) => <option key={s}>{s}</option>)}</select></td>
+                      {["new", "contacted", "demo booked", "converted", "lost", "unsubscribed"].map((s) => <option key={s}>{s}</option>)}</select></td>
                     <td style={{ padding: 8, whiteSpace: "nowrap" }}>
                       {l.phone && <a href={`https://wa.me/${String(l.phone).replace(/\D/g, "")}?text=${encodeURIComponent(`Hi ${l.name}, thanks for your interest in SAFE_Links. When is a good time for a quick demo?`)}`} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>WhatsApp</a>}
                       {l.phone && <a href={`tel:${l.phone}`} style={{ marginRight: 8 }}>Call</a>}
@@ -223,7 +284,28 @@ export default function MarketingTab({ showToast = () => {} }) {
                     </td>
                   </tr>))}</tbody></table></div>)}
           </Panel>
-          <Panel title="Message leads (SMS / WhatsApp)" style={{ marginTop: 12 }}>
+          <Panel title="Email leads" style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 8 }}>
+              Write {"{name}"} to use each person's name. An unsubscribe link is added automatically, and no one gets the same email twice.
+              Sends up to 200 per press to stay within your hosting's mail limit; press again to continue.
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10 }}>
+              <Field label="Subject"><input style={inputStyle} value={mail.subject} placeholder="Start your own WiFi business this month" onChange={(e) => setMail({ ...mail, subject: e.target.value })} /></Field>
+              <Field label="Send to"><select style={inputStyle} value={mail.status} onChange={(e) => setMail({ ...mail, status: e.target.value })}>{["all", "new", "contacted", "demo booked", "lost"].map((s) => <option key={s}>{s}</option>)}</select></Field>
+            </div>
+            <Field label="Message"><textarea style={{ ...inputStyle, minHeight: 120 }} value={mail.message} onChange={(e) => setMail({ ...mail, message: e.target.value })} /></Field>
+            <Btn disabled={mail.busy} onClick={async () => {
+              if (!window.confirm(`Send this email to your "${mail.status}" leads?`)) return;
+              setMail({ ...mail, busy: true });
+              try {
+                const r = await http.post("/api/admin/marketing/leads/email", mail);
+                showToast(`Sent ${r.sent}${r.failed ? ` · ${r.failed} failed` : ""}${r.remaining ? ` · ${r.remaining} still to send, press Send again` : " · all done"}`, r.failed && !r.sent ? "error" : undefined);
+                reloadLeads();
+              } catch (e) { showToast(e.message, "error"); }
+              setMail((x) => ({ ...x, busy: false }));
+            }}><Send size={13} /> {mail.busy ? "Sending…" : "Send email"}</Btn>
+          </Panel>
+          <Panel title="Message leads (SMS)" style={{ marginTop: 12 }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10, alignItems: "end" }}>
               <Field label="Message"><input style={inputStyle} value={bulk.message} placeholder="Your 7-day free trial is waiting: …" onChange={(e) => setBulk({ ...bulk, message: e.target.value })} /></Field>
               <Field label="Send to"><select style={inputStyle} value={bulk.status} onChange={(e) => setBulk({ ...bulk, status: e.target.value })}>{["all", "new", "contacted", "demo booked", "lost"].map((s) => <option key={s}>{s}</option>)}</select></Field>

@@ -16,6 +16,7 @@ import { json } from "../http.js";
 import { authenticate } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
 import { sendMessage, normalizePhone } from "../notify.js";
+import { sendEmail } from "../email.js";
 
 const require = createRequire(import.meta.url);
 let geoip = null;
@@ -47,6 +48,8 @@ export async function migrateMarketing() {
     );
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_slug TEXT;
     ALTER TABLE mkt_visits ADD COLUMN IF NOT EXISTS os_version TEXT;
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS source TEXT;
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS last_campaign TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_device_key TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS meta_pixel_id TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS ga_measurement_id TEXT;
@@ -57,6 +60,9 @@ export async function migrateMarketing() {
 const clean = (v, n = 120) => (v == null ? null : String(v).replace(/[\x00-\x1f]/g, "").slice(0, n) || null);
 const NO_LABEL = "(no label)";
 
+function unsubToken(leadId) {
+  return crypto.createHmac("sha256", String(process.env.JWT_SECRET || "safelinks-unsubscribe")).update("unsub:" + leadId).digest("hex").slice(0, 20);
+}
 function clientIp(req) {
   // Caddy (front) replaces any client-sent X-Forwarded-For, nginx appends;
   // so the left-most entry is the real visitor.
@@ -286,7 +292,7 @@ export function registerMarketingRoutes(router) {
 
   router.put("/api/admin/marketing/leads/:id", async (req, res, { params, body }) => {
     if (!superAdmin(req, res)) return;
-    const st = ["new", "contacted", "demo booked", "converted", "lost"].includes(body?.status) ? body.status : null;
+    const st = ["new", "contacted", "demo booked", "converted", "lost", "unsubscribed"].includes(body?.status) ? body.status : null;
     if (!st) return json(res, 400, { error: "Unknown status" });
     await db.prepare("UPDATE mkt_leads SET status = ? WHERE id = ?").run(st, params.id);
     json(res, 200, { ok: true });
@@ -299,17 +305,76 @@ export function registerMarketingRoutes(router) {
     if (!msg || msg.length < 3) return json(res, 400, { error: "Write a message" });
     const st = body?.status && body.status !== "all" ? body.status : null;
     const rows = st ? await db.prepare("SELECT phone FROM mkt_leads WHERE status = ? AND phone IS NOT NULL").all(st)
-      : await db.prepare("SELECT phone FROM mkt_leads WHERE phone IS NOT NULL").all();
+      : await db.prepare("SELECT phone FROM mkt_leads WHERE phone IS NOT NULL AND status <> 'unsubscribed'").all();
     const phones = [...new Set(rows.map((r) => normalizePhone(r.phone)).filter(Boolean))];
     let sent = 0;
     for (const p of phones.slice(0, 2000)) { const o = await sendMessage({ to: p, kind: "marketing", body: msg }); if (o.status !== "failed") sent++; }
     json(res, 200, { ok: true, recipients: phones.length, sent });
   });
 
+  // Upload a list of contacts (from a CSV/Excel export or pasted text).
+  // Duplicates of an existing lead (same email or phone) are skipped.
+  router.post("/api/admin/marketing/leads/import", async (req, res, { body }) => {
+    if (!superAdmin(req, res)) return;
+    if (body?.consent !== true) return json(res, 400, { error: "Confirm these people agreed to hear from SafeLinks" });
+    const source = clean(body?.source, 60) || "Uploaded list";
+    const rows = Array.isArray(body?.rows) ? body.rows.slice(0, 20000) : [];
+    if (!rows.length) return json(res, 400, { error: "No contacts found in the file" });
+    const existing = await db.prepare("SELECT LOWER(email) AS e, phone FROM mkt_leads").all();
+    const seenE = new Set(existing.map((r) => r.e).filter(Boolean));
+    const seenP = new Set(existing.map((r) => normalizePhone(r.phone)).filter(Boolean));
+    let added = 0, duplicates = 0, invalid = 0;
+    const now = Date.now();
+    for (const r of rows) {
+      const emailRaw = clean(r?.email, 120)?.toLowerCase() || null;
+      const email = emailRaw && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(emailRaw) ? emailRaw : null;
+      const phone = clean(r?.phone, 30) ? normalizePhone(r.phone) : null;
+      if (!email && !phone) { invalid++; continue; }
+      if ((email && seenE.has(email)) || (phone && seenP.has(phone))) { duplicates++; continue; }
+      if (email) seenE.add(email); if (phone) seenP.add(phone);
+      await db.prepare("INSERT INTO mkt_leads (id,slug,name,email,phone,company,source,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(id("ml"), null, clean(r?.name, 80), email, phone, clean(r?.company, 80), source, "new", now);
+      added++;
+    }
+    json(res, 200, { added, duplicates, invalid });
+  });
+
+  // Email leads. Up to 200 per press, so the hosting's mail limits aren't
+  // hit; press again to continue. A lead never gets the same email twice.
+  router.post("/api/admin/marketing/leads/email", async (req, res, { body }) => {
+    if (!superAdmin(req, res)) return;
+    const subject = clean(body?.subject, 120), msg = String(body?.message || "").trim().slice(0, 4000);
+    if (!subject || msg.length < 3) return json(res, 400, { error: "Write a subject and a message" });
+    const st = body?.status && body.status !== "all" ? body.status : null;
+    const campaign = crypto.createHash("sha1").update(subject + "\n" + msg).digest("hex").slice(0, 16);
+    const where = `email IS NOT NULL AND status <> 'unsubscribed' AND COALESCE(last_campaign,'') <> ?${st ? " AND status = ?" : ""}`;
+    const args = st ? [campaign, st] : [campaign];
+    const rows = await db.prepare(`SELECT id, name, email FROM mkt_leads WHERE ${where} ORDER BY created_at LIMIT 200`).all(...args);
+    const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+    let sent = 0, failed = 0;
+    for (const l of rows) {
+      const text = msg.replace(/\{name\}/g, l.name || "there")
+        + `\n\n--\nSafeLinks · ${app}\nDon't want these emails? Unsubscribe: ${app}/api/mkt/unsubscribe?l=${l.id}&t=${unsubToken(l.id)}`;
+      const r = await sendEmail({ to: l.email, subject, text, noFallback: true });
+      if (r.sent) { sent++; await db.prepare("UPDATE mkt_leads SET last_campaign = ?, status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END WHERE id = ?").run(campaign, l.id); }
+      else failed++;
+    }
+    const left = await db.prepare(`SELECT COUNT(*) AS n FROM mkt_leads WHERE ${where}`).get(...args);
+    json(res, 200, { sent, failed, remaining: Number(left.n) });
+  });
+
+  // Public: one-click unsubscribe from the link in marketing emails.
+  router.get("/api/mkt/unsubscribe", async (req, res, { query }) => {
+    const l = String(query.l || ""), ok = l && String(query.t || "") === unsubToken(l);
+    if (ok) await db.prepare("UPDATE mkt_leads SET status = 'unsubscribed' WHERE id = ?").run(l);
+    res.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><meta name=viewport content="width=device-width"><body style="font-family:system-ui;padding:40px;text-align:center">${ok ? "You're unsubscribed. SafeLinks won't email you again." : "This unsubscribe link isn't valid."}</body>`);
+  });
+
   router.get("/api/admin/marketing/export/:what", async (req, res, { params }) => {
     if (!superAdmin(req, res)) return;
     const rows = params.what === "leads"
-      ? await db.prepare("SELECT created_at, name, phone, email, company, country, city, status, slug, message FROM mkt_leads ORDER BY created_at DESC").all()
+      ? await db.prepare("SELECT created_at, name, phone, email, company, country, city, status, slug, source, message FROM mkt_leads ORDER BY created_at DESC").all()
       : await db.prepare("SELECT created_at, slug, device_no, open_no, new_device, country, region, city, lat, lon, model, os, os_version, browser, device_type, lang, timezone, in_app, utm_source, utm_medium, utm_campaign FROM mkt_visits ORDER BY created_at DESC LIMIT 50000").all();
     const cols = rows[0] ? Object.keys(rows[0]) : ["empty"];
     const esc = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };

@@ -67,7 +67,7 @@ function getTransporter() {
  *  notification with the full content so it can be sent by hand. Never
  *  throws — a misconfigured or down mail server should degrade to the
  *  manual fallback, not break the flow that was trying to notify someone. */
-export async function sendEmail({ to, subject, text }) {
+export async function sendEmail({ to, subject, text, noFallback = false }) {
   try {
     const t = await getTransporter();
     if (t) {
@@ -78,6 +78,7 @@ export async function sendEmail({ to, subject, text }) {
     console.error(`sendEmail: SMTP send failed (falling back to manual notification): ${err.message}`);
   }
 
+  if (noFallback) return { sent: false, method: "failed" }; // bulk mail: don't file one notice per address
   // Manual fallback — same shape as every other "someone needs to act
   // on this by hand" notification in the system.
   await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read) VALUES (?,?,?,?,?,?,?)")
