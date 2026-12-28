@@ -8,6 +8,7 @@ import {
   Building2, Coffee, GraduationCap, Home, Store, Tv, LogIn, Shield, Languages,
 } from "lucide-react";
 import { T } from "./ui.jsx";
+import SpeedTest from "./SpeedTest.jsx";
 
 const P = T.primary, S = T.secondary;
 const naira = (n) => "₦" + Math.round(Number(n) || 0).toLocaleString("en-NG");
@@ -227,7 +228,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
             <b style={{ fontSize: 18 }}>SafeLinks</b>
           </div>
           <div className="sl-links">
-            <a href="#how">How it works</a><a href="#earn">Earnings</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a>
+            <a href="#how">How it works</a><a href="#earn">Earnings</a><a href="#speedtest">Speed test</a><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="sl-btn sl-btn-ghost sl-btn-sm" onClick={onLogin}><LogIn size={15} /> Log in</button>
@@ -297,7 +298,15 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
         </div>
       </section>
 
-      <section className="sl-sec sl-sec-alt" id="features">
+      <section className="sl-sec sl-sec-alt" id="speedtest">
+        <div className="sl-wrap">
+          <h2 className="sl-h2">How fast is your internet?</h2>
+          <p className="sl-sub">Test your connection, and see how many WiFi customers it could serve at once.</p>
+          <SpeedTest />
+        </div>
+      </section>
+
+      <section className="sl-sec" id="features">
         <div className="sl-wrap">
           <h2 className="sl-h2">Everything a WiFi business needs</h2>
           <p className="sl-sub">One dashboard on your phone or computer, in English or Hausa.</p>
@@ -312,7 +321,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
         </div>
       </section>
 
-      <section className="sl-sec" id="pricing">
+      <section className="sl-sec sl-sec-alt" id="pricing">
         <div className="sl-wrap">
           <h2 className="sl-h2">Simple pricing. Pick what suits you.</h2>
           <p className="sl-sub">Start with no money down, or pay in advance and keep every naira you sell.</p>
@@ -343,7 +352,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
         </div>
       </section>
 
-      <section className="sl-sec sl-sec-alt" id="faq">
+      <section className="sl-sec" id="faq">
         <div className="sl-wrap">
           <h2 className="sl-h2">Questions people ask</h2>
           <p className="sl-sub">Still unsure? Call or WhatsApp us, details below.</p>

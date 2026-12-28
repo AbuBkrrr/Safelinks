@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { migrate, seed, pool } from "./db.js";
+import { handleSpeedtest } from "./speedtest.js";
 import { startScheduler } from "./jobs.js";
 import { createRouter, json } from "./http.js";
 import { UPLOADS_DIR } from "./uploads.js";
@@ -224,6 +225,7 @@ registerRadiusRoutes(router);
       } catch (_) {}
     });
     const pathname = new URL(req.url, "http://localhost").pathname;
+    if (pathname.startsWith("/api/speedtest/") && handleSpeedtest(req, res, pathname)) return;
 
     // The website itself, when this process also hosts it (cPanel).
     if (FRONTEND_DIR && (req.method === "GET" || req.method === "HEAD") && !/^\/(api|uploads|downloads|health)(\/|$)/.test(pathname)) {
