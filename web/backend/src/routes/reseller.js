@@ -761,7 +761,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const r = await db.prepare("SELECT license_key, status, subscription_plan, subscription_expiry FROM resellers WHERE id = ?").get(resellerId);
     const pending = await db.prepare("SELECT * FROM license_payment_requests WHERE reseller_id = ? AND status = 'pending' ORDER BY time DESC LIMIT 1").get(resellerId);
-    json(res, 200, { ...r, pendingPayment: pending || null });
+    const billing = await (await import("../fees.js")).resellerBilling(resellerId);
+    json(res, 200, { ...r, billing, pendingPayment: pending || null });
   });
 
   // No payment gateway — the reseller transfers the license fee straight
@@ -798,14 +799,15 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.post("/api/reseller/license/pay-as-you-go", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const plan = await db.prepare("SELECT * FROM platform_plans WHERE id = ?").get(body?.planId);
-    if (!plan || plan.billing_type !== "percent" || !(Number(plan.fee_pct) > 0)) return json(res, 400, { error: "That is not a pay-as-you-go plan" });
+    if (!plan || !["percent", "both"].includes(plan.billing_type) || !(Number(plan.fee_pct) > 0)) return json(res, 400, { error: "That plan has no pay-as-you-go option" });
     const r = await db.prepare("SELECT status, company_name FROM resellers WHERE id = ?").get(resellerId);
     const { feeSummary } = await import("../fees.js");
     const s = await feeSummary(resellerId);
     if (r.status === "suspended" && s.owed > 0) return json(res, 409, { error: "Please pay your outstanding fees first" });
     const now = Date.now();
     const forever = now + 100 * 365 * 86400000; // no renewal date: billed per sale
-    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?").run(plan.id, forever, resellerId);
+    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'percent' WHERE id = ?").run(plan.id, forever, resellerId);
+    await (await import("../fees.js")).syncSubaccountSplit(resellerId);
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "Reseller chose pay-as-you-go", `${r.company_name} is now on ${plan.name} (${plan.fee_pct}% of sales).`, now, 0, "resellers");
     json(res, 200, { ok: true, plan: plan.name, feePct: Number(plan.fee_pct) });
@@ -917,8 +919,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
     await db.prepare("UPDATE product_keys SET status = 'used', used_by_reseller_id = ?, used_at = ? WHERE id = ?")
       .run(resellerId, now, keyRow.id);
-    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?")
+    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'fixed' WHERE id = ?")
       .run(keyRow.plan_id, newExpiry, resellerId);
+    (await import("../fees.js")).syncSubaccountSplit(resellerId).catch(() => {});
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("pay"), "reseller", resellerId, (await platformPlanPrice(plan)).price, "Product Key", "completed", now, `Key activation (${keyRow.batch_label || "no batch"})`);

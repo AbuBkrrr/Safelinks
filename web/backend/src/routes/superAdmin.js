@@ -5,7 +5,7 @@ import { effectiveRouterStatus } from "./router.js";
 import { saveUpload } from "../uploads.js";
 
 // Platform plan billing: "fixed" monthly fee, or "percent" of every sale.
-const billingType = (v) => (v === "fixed" || v === "percent" ? v : null);
+const billingType = (v) => (v === "fixed" || v === "percent" || v === "both" ? v : null);
 const minFee = (v) => (v === undefined || v === null || v === "" || !(Number(v) >= 0) ? null : Math.min(100000, Number(v)));
 const feePct = (v) => (v == null || v === "" || !(Number(v) >= 0 && Number(v) <= 50) ? null : Math.round(Number(v) * 100) / 100);
 
@@ -419,8 +419,9 @@ export function registerSuperAdminRoutes(router) {
       await db.prepare("UPDATE platform_fees SET payment_request_id = NULL WHERE payment_request_id = ?").run(reqRow.id);
     }
     if (body.decision === "confirmed") {
-      await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?")
+      await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'fixed' WHERE id = ?")
         .run(reqRow.plan_id, now + 30 * 86400000, reqRow.reseller_id);
+      (await import("../fees.js")).syncSubaccountSplit(reqRow.reseller_id).catch(() => {});
       await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
         .run(id("pay"), "reseller", reqRow.reseller_id, reqRow.amount, reqRow.method, "completed", now, "License renewal");
       return json(res, 200, { ok: true, subscriptionExpiry: now + 30 * 86400000 });

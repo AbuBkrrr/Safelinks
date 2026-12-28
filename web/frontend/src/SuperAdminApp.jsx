@@ -295,7 +295,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       minFeeVoucher: Math.max(0, Number(p.minFeeVoucher) || 0),
       minFeeDay: Math.max(0, Number(p.minFeeDay) || 0),
     };
-    if (tierFields.billingType === "percent" && !(tierFields.feePct > 0 && tierFields.feePct <= 50)) {
+    if (tierFields.billingType !== "fixed" && !(tierFields.feePct > 0 && tierFields.feePct <= 50)) {
       notify("Enter SafeLinks' share as a percentage between 0.5 and 50.");
       return;
     }
@@ -589,25 +589,38 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                               onChange={(e) => setPlanEdits({ ...planEdits, description: e.target.value })} />
                           </Field>
 
-                          <div style={{ fontSize: 12, fontWeight: 600, color: T.sub, marginTop: 4 }}>How resellers pay</div>
-                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                            {[["fixed", "Fixed monthly fee"], ["percent", "% of each sale (pay as you go)"]].map(([v, label]) => (
-                              <button key={v} type="button" onClick={() => setPlanEdits({ ...planEdits, billingType: v })}
-                                style={{ padding: "6px 12px", borderRadius: 20, fontSize: 12.5, cursor: "pointer",
-                                  border: (planEdits.billingType || "fixed") === v ? `2px solid ${T.primary}` : `1px solid ${T.border}`,
-                                  background: (planEdits.billingType || "fixed") === v ? `${T.primary}18` : "#fff", fontWeight: (planEdits.billingType || "fixed") === v ? 600 : 400 }}>
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                          {planEdits.billingType === "percent" && (
+                          <div style={{ fontSize: 12, fontWeight: 600, color: T.sub, marginTop: 4 }}>How resellers can pay (tick one or both)</div>
+                          {(() => {
+                            const bt = planEdits.billingType || "fixed";
+                            const on = { fixed: bt !== "percent", percent: bt !== "fixed" };
+                            const toggle = (k) => {
+                              const next = { ...on, [k]: !on[k] };
+                              if (!next.fixed && !next.percent) return notify("A plan needs at least one way to pay.");
+                              setPlanEdits({ ...planEdits, billingType: next.fixed && next.percent ? "both" : next.fixed ? "fixed" : "percent" });
+                            };
+                            return (
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                {[["fixed", "Fixed monthly fee"], ["percent", "% of each sale (pay as you go)"]].map(([k, label]) => (
+                                  <label key={k} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 20, fontSize: 12.5, cursor: "pointer",
+                                    border: on[k] ? `2px solid ${T.primary}` : `1px solid ${T.border}`, background: on[k] ? `${T.primary}18` : "#fff", fontWeight: on[k] ? 600 : 400 }}>
+                                    <input type="checkbox" checked={on[k]} onChange={() => toggle(k)} style={{ accentColor: T.primary, margin: 0 }} />
+                                    {label}
+                                  </label>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                          {planEdits.billingType === "both" && (
+                            <div style={{ fontSize: 11.5, color: T.sub, lineHeight: 1.5 }}>Each reseller on this plan picks one: the monthly fee, or the % of each sale.</div>
+                          )}
+                          {planEdits.billingType !== "fixed" && (
                             <div style={{ padding: 10, background: "#f8fafc", borderRadius: 8 }}>
                               <Field label="SafeLinks' share of each sale (%)">
                                 <input style={inputStyle} type="number" min="0.5" max="50" step="0.5" value={planEdits.feePct}
                                   onChange={(e) => setPlanEdits({ ...planEdits, feePct: e.target.value })} />
                               </Field>
                               <div style={{ fontSize: 11.5, color: T.sub, marginTop: 6, lineHeight: 1.5 }}>
-                                No monthly fee. Example: a ₦100 sale gives SafeLinks ₦{(100 * (Number(planEdits.feePct) || 0) / 100).toLocaleString()}.
+                                {planEdits.billingType === "both" ? "For resellers who choose this option: no monthly fee." : "No monthly fee."} Example: a ₦100 sale gives SafeLinks ₦{(100 * (Number(planEdits.feePct) || 0) / 100).toLocaleString()}.
                                 Online payments are split automatically by Paystack; cash sales (printed vouchers, scratch cards) are billed to the reseller.
                               </div>
                               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
@@ -771,6 +784,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                               {displayPrice == null ? <span style={{ fontSize: 13, color: T.danger }}>No price set — click Edit plan</span> : formatMoney(displayPrice, displayCur)}
                               <span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span>
                               {isFallback && <span style={{ fontSize: 10, color: T.sub, marginLeft: 6 }}>(fallback to {displayCur})</span>}
+                              {p.billing_type === "both" && <div style={{ fontSize: 12, color: T.sub, fontWeight: 600 }}>or {Number(p.fee_pct)}% of each sale, no monthly fee</div>}
                             </div>
                             )}
                             <Btn size="sm" variant="outline" onClick={() => openPlanEditor(p)}>Edit plan</Btn>

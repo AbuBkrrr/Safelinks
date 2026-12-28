@@ -243,6 +243,8 @@ export async function migrate() {
     UPDATE platform_plans SET max_devices_per_client = max_devices WHERE max_devices IS NOT NULL AND max_devices_per_client IS DISTINCT FROM max_devices;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS subaccount_pct REAL;
+    -- On a plan that offers both ways to pay, which one the reseller picked.
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS billing_choice TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS printed_held_at BIGINT;
     ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS sale_price REAL;

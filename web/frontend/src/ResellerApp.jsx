@@ -1294,7 +1294,7 @@ export default function ResellerApp({ session, onExit, notify }) {
             <>
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 16 }}>
                 <StatCard icon={Key} label="License key" value={license.data.license_key} tone={T.secondary} />
-                {(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.billing_type === "percent"
+                {license.data.billing === "percent"
                   ? <StatCard icon={Clock} label="Billing" value={`Pay as you go · ${Number((platformPlans.data || []).find((p) => p.id === license.data.subscription_plan).fee_pct)}% of sales`} tone={T.success} />
                   : <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />}
                 <StatCard icon={Package} label="Current tier" value={(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.name || license.data.subscription_plan} tone={T.primary} />
@@ -1804,14 +1804,15 @@ function FeesPanel({ notify, bankInfo, onChange }) {
 function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCurrency, onContinue, onCancel, onPayg }) {
   const list = platformPlans.data || [];
   const chosen = list.find((p) => p.id === chosenPlanId);
-  const isPayg = chosen?.billing_type === "percent";
+  const [mode, setMode] = useState("fixed"); // for plans that offer both
+  const isPayg = chosen?.billing_type === "percent" || (chosen?.billing_type === "both" && mode === "percent");
   return (
     <div>
       <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Choose your platform plan</div>
       {platformPlans.loading ? <Loading /> : list.length === 0 ? <EmptyRow text="No platform plans available — contact Super Admin support." /> : (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px,1fr))", gap: 12, marginBottom: 14 }}>
         {list.map((p) => (
-          <div key={p.id} onClick={() => setChosenPlanId(p.id)} style={{ border: `2px solid ${chosenPlanId === p.id ? T.primary : T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
+          <div key={p.id} onClick={() => { if (p.id !== chosenPlanId) setMode("fixed"); setChosenPlanId(p.id); }} style={{ border: `2px solid ${chosenPlanId === p.id ? T.primary : T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
             <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
             {p.billing_type === "percent" ? (
               <>
@@ -1819,13 +1820,33 @@ function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCur
                 <div style={{ fontSize: 11.5, color: T.success, fontWeight: 600, marginBottom: 4 }}>No monthly fee · pay as you go</div>
               </>
             ) : (
-              <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
+              <>
+                <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
+                {p.billing_type === "both" && <div style={{ fontSize: 11.5, color: T.success, fontWeight: 600, marginBottom: 4 }}>or {Number(p.fee_pct)}% of each sale, no monthly fee</div>}
+              </>
             )}
             {p.description && <div style={{ fontSize: 11.5, color: T.sub, marginBottom: 4 }}>{p.description}</div>}
             <div style={{ fontSize: 11.5, color: T.sub }}>Up to {p.maxClients ?? p.max_clients} clients · {p.maxDevicesPerClient ?? p.max_devices_per_client ?? p.max_devices} devices/client</div>
           </div>
         ))}
       </div>
+      )}
+      {chosen?.billing_type === "both" && (
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>How do you want to pay for {chosen.name}?</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px,1fr))", gap: 10 }}>
+            {[
+              ["fixed", `${formatMoney(chosen.price, platformCurrency)} every month`, "Keep 100% of every sale. Best when you sell a lot."],
+              ["percent", `${Number(chosen.fee_pct)}% of each sale`, "Nothing to pay now or monthly. Best when you're starting out."],
+            ].map(([k, title, sub]) => (
+              <label key={k} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: 12, borderRadius: 10, cursor: "pointer",
+                border: `2px solid ${mode === k ? T.primary : T.border}`, background: mode === k ? `${T.primary}0d` : "#fff" }}>
+                <input type="radio" name="billmode" checked={mode === k} onChange={() => setMode(k)} style={{ accentColor: T.primary, marginTop: 3 }} />
+                <span><b style={{ fontSize: 13.5 }}>{title}</b><div style={{ fontSize: 12, color: T.sub, marginTop: 2 }}>{sub}</div></span>
+              </label>
+            ))}
+          </div>
+        </div>
       )}
       <div style={{ display: "flex", gap: 8 }}>
         {isPayg ? (

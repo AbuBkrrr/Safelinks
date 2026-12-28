@@ -193,7 +193,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
         } catch (_) {}
       }).catch(() => {});
   }, []);
-  const payg = useMemo(() => plans.find((p) => p.billing_type === "percent" && p.fee_pct > 0), [plans]);
+  const payg = useMemo(() => plans.find((p) => (p.billing_type === "percent" || p.billing_type === "both") && p.fee_pct > 0), [plans]);
   const fixed = useMemo(() => plans.filter((p) => p.billing_type !== "percent" && Number(p.price) > 0).sort((a, b) => a.price - b.price), [plans]);
 
   const features = [
@@ -329,7 +329,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
             {payg && (
               <div className="sl-card" style={{ border: `2px solid ${S}`, position: "relative" }}>
                 <div style={{ position: "absolute", top: -12, left: 20, background: S, color: "#fff", fontSize: 12, fontWeight: 700, padding: "4px 10px", borderRadius: 99 }}>Start with ₦0</div>
-                <h3>{payg.name || "Pay as you go"}</h3>
+                <h3>{payg.billing_type === "both" ? "Pay as you go" : payg.name || "Pay as you go"}</h3>
                 <div className="sl-big" style={{ color: S }}>{payg.fee_pct}%<span style={{ fontSize: 16, color: T.sub, fontWeight: 600 }}> of each sale</span></div>
                 <p style={{ margin: "10px 0 18px" }}>No monthly fee. Online payments are split automatically; fees on cash sales are settled daily.</p>
                 <button className="sl-btn sl-btn-main" style={{ width: "100%" }} onClick={onCreateAccount}>Start free</button>

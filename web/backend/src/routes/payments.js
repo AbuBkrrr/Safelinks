@@ -118,8 +118,9 @@ async function fulfillLicensePayment(paymentRow) {
   }
 
   await db.prepare(
-    "UPDATE resellers SET subscription_plan = ?, subscription_expiry = ?, status = 'active' WHERE id = ?"
+    "UPDATE resellers SET subscription_plan = ?, subscription_expiry = ?, status = 'active', billing_choice = 'fixed' WHERE id = ?"
   ).run(plan?.id || "basic", expiresAt, targetResellerId);
+  (await import("../fees.js")).syncSubaccountSplit(targetResellerId).catch(() => {});
 
   await db.prepare(
     "INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)"
