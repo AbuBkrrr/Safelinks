@@ -77,7 +77,9 @@ export function currencySymbol(code) {
 }
 export function formatMoney(amount, code) {
   const n = Number(amount);
-  const formatted = Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(2)) : String(amount ?? "");
+  const formatted = Number.isFinite(n)
+    ? n.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })
+    : String(amount ?? "");
   return `${currencySymbol(code)}${formatted}`;
 }
 
