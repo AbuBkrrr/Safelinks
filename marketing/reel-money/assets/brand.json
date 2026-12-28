@@ -1,0 +1,70 @@
+{
+ "url": "http://127.0.0.1:4000/",
+ "title": "SafeLinks · Start your own WiFi business",
+ "description": "",
+ "themeColor": [
+  "#764ba2"
+ ],
+ "text_colors": [
+  [
+   "#1f2433",
+   52
+  ],
+  [
+   "#6b7488",
+   41
+  ],
+  [
+   "#ffffff",
+   18
+  ],
+  [
+   "#764ba2",
+   10
+  ]
+ ],
+ "background_colors": [
+  [
+   "#ffffff",
+   163
+  ],
+  [
+   "#f7f8fc",
+   60
+  ],
+  [
+   "#11131c",
+   25
+  ],
+  [
+   "#764ba2",
+   0
+  ]
+ ],
+ "font_families": [
+  [
+   "Segoe UI",
+   122
+  ]
+ ],
+ "font_weights": [
+  [
+   "Segoe UI 700",
+   46
+  ],
+  [
+   "Segoe UI 400",
+   37
+  ],
+  [
+   "Segoe UI 800",
+   21
+  ],
+  [
+   "Segoe UI 600",
+   18
+  ]
+ ],
+ "css_vars": {},
+ "wordmark": null
+}
