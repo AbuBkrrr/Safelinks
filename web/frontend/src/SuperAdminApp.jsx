@@ -155,6 +155,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const openTickets = (support.data || []).filter((t) => t.status === "open").length;
   const unreadNotifs = (notifications.data || []).filter((n) => !n.read).length;
   const pendingLicensePayments = (licensePayments.data || []).filter((p) => p.status === "pending").length;
+  const revenue = useResource(() => http.get("/api/admin/revenue"), [tab]);
   const pendingReferralBonuses = (referrals.data?.referrals || []).filter((r) => r.status === "signed_up").length;
 
   const tabs = [
@@ -432,11 +433,36 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       {tab === "overview" && (
         <>
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
+            <StatCard icon={CreditCard} label="SafeLinks revenue (this month)" value={formatMoney(revenue.data?.month || 0, platformCurrency)} sub={`${formatMoney(revenue.data?.allTime || 0, platformCurrency)} all time`} tone={T.success} />
             <StatCard icon={Building2} label="Active resellers" value={activeResellers} sub={`${(resellers.data || []).length} total`} tone={T.secondary} />
             <StatCard icon={Users} label="Total vouchers issued" value={totalVouchers} sub="across all resellers" tone={T.primary} />
             <StatCard icon={LifeBuoy} label="Open support tickets" value={openTickets} sub="awaiting your reply" tone={T.warning} />
             <StatCard icon={CreditCard} label="License payments" value={pendingLicensePayments} sub="awaiting confirmation" tone={pendingLicensePayments ? T.warning : T.success} />
           </div>
+          <Panel title="Payments to SafeLinks" style={{ marginBottom: 18 }}>
+            {!(revenue.data?.recent || []).length ? (
+              <div style={{ fontSize: 13, color: T.sub }}>No licence or fee payments yet.</div>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead><tr style={{ color: T.sub, textAlign: "left", fontSize: 11.5 }}>
+                    <th style={{ padding: "6px 8px" }}>Date</th><th style={{ padding: "6px 8px" }}>Reseller</th><th style={{ padding: "6px 8px" }}>For</th><th style={{ padding: "6px 8px" }}>How</th><th style={{ padding: "6px 8px", textAlign: "right" }}>Amount</th>
+                  </tr></thead>
+                  <tbody>
+                    {revenue.data.recent.slice(0, 8).map((r) => (
+                      <tr key={r.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                        <td style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{new Date(Number(r.at)).toLocaleString()}</td>
+                        <td style={{ padding: "7px 8px" }}>{r.company_name || r.reseller_id}</td>
+                        <td style={{ padding: "7px 8px" }}>{r.kind}</td>
+                        <td style={{ padding: "7px 8px", color: T.sub }}>{String(r.method || "").replace("online:paystack", "Paystack (online)")}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 600 }}>{formatMoney(r.amount, r.currency || platformCurrency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
           {resellers.loading ? <Loading /> : (
             <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
               <Panel title="Vouchers by reseller" style={{ flex: 1, minWidth: 340 }}>

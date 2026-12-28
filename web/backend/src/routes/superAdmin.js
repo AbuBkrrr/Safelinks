@@ -73,6 +73,30 @@ export function registerSuperAdminRoutes(router) {
     });
   });
 
+  // Money resellers have paid SafeLinks: licences (online or confirmed
+  // transfers) and pay-as-you-go fees. Referral bonuses and product-key
+  // activations are not income, so they're left out.
+  router.get("/api/admin/revenue", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const rows = await db.prepare(`
+      SELECT p.id, p.user_id AS reseller_id, r.company_name, p.amount, p.currency, p.method, p.note, p.purpose_kind,
+             COALESCE(p.paid_at, p.time) AS at
+      FROM payments p LEFT JOIN resellers r ON r.id = p.user_id
+      WHERE p.user_type = 'reseller' AND p.status IN ('paid','completed')
+        AND (p.note IN ('license','License renewal','Pay-as-you-go fees') OR p.purpose_kind = 'fees')
+      ORDER BY COALESCE(p.paid_at, p.time) DESC`).all();
+    const now = Date.now(), d = new Date();
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const sum = (since) => rows.filter((r) => Number(r.at) >= since).reduce((t, r) => t + Number(r.amount || 0), 0);
+    const items = rows.map((r) => ({ ...r, kind: /licen/i.test(r.note || "") ? "License" : "Fees" }));
+    json(res, 200, {
+      today: sum(now - (now - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime())),
+      month: sum(monthStart), last30: sum(now - 30 * 86400000), allTime: sum(0),
+      count30: rows.filter((r) => Number(r.at) >= now - 30 * 86400000).length,
+      recent: items.slice(0, 20),
+    });
+  });
+
   router.put("/api/admin/plans/:id", async (req, res, { params, body }) => {
     if (!requireSuperAdmin(req, res)) return;
     const b = body || {};

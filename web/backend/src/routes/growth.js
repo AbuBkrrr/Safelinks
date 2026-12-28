@@ -23,7 +23,8 @@ export async function earnings(resellerId, sinceMs) {
   const rows = await db.prepare(`
     SELECT p.amount, p.time, p.plan_id, pl.name AS plan_name, v.router_id
     FROM payments p LEFT JOIN plans pl ON pl.id = p.plan_id LEFT JOIN vouchers v ON v.id = p.voucher_id
-    WHERE p.reseller_id = ? AND p.status = 'paid' AND COALESCE(p.purpose_kind,'voucher') <> 'wallet' AND p.time >= ?`).all(resellerId, sinceMs);
+    WHERE p.reseller_id = ? AND p.status = 'paid' AND COALESCE(p.purpose_kind,'voucher') <> 'wallet' AND p.time >= ?
+      AND COALESCE(p.user_type,'') <> 'reseller'`).all(resellerId, sinceMs);
   const byDay = {}, byPlan = {}, byHour = Array(24).fill(0), byRouter = {};
   let total = 0;
   for (const r of rows) {
