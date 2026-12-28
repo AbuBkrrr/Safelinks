@@ -1,20 +1,19 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { Shield, Wifi, Radio, Smartphone, LogIn, UserPlus } from "lucide-react";
 import { T, Btn, Toast, GlobalStyle } from "./ui.jsx";
-import VoiceAssistant from "./VoiceAssistant.jsx";
 import { dt, dtMatch } from "./dashboardI18n.js";
 import { getSession, clearSession } from "./api.js";
 import Login from "./Login.jsx";
 import Signup from "./Signup.jsx";
 import ForgotPassword from "./ForgotPassword.jsx";
-import SuperAdminApp from "./SuperAdminApp.jsx";
-import ResellerApp from "./ResellerApp.jsx";
-import CaptivePortal from "./CaptivePortal.jsx";
-import StandaloneInstaller from "./StandaloneInstaller.jsx";
-import VerifyEmail from "./VerifyEmail.jsx";
-import PaymentCallback from "./PaymentCallback.jsx";
-import PitchPage from "./PitchPage.jsx";
+const SuperAdminApp = lazy(() => import("./SuperAdminApp.jsx"));
+const ResellerApp = lazy(() => import("./ResellerApp.jsx"));
+const CaptivePortal = lazy(() => import("./CaptivePortal.jsx"));
+const StandaloneInstaller = lazy(() => import("./StandaloneInstaller.jsx"));
+const VerifyEmail = lazy(() => import("./VerifyEmail.jsx"));
+const PaymentCallback = lazy(() => import("./PaymentCallback.jsx"));
+const PitchPage = lazy(() => import("./PitchPage.jsx"));
 import LandingPage from "./LandingPage.jsx";
 import DownloadPrompt from "./components/DownloadPrompt";
 
@@ -138,7 +137,17 @@ function AgentLoginCallback() {
   );
 }
 
+// Each part of the site downloads only when it's opened, so the landing
+// page and a customer's WiFi page don't carry the dashboards.
 export default function App() {
+  return (
+    <Suspense fallback={<div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "#8a8fa3", fontFamily: "system-ui, sans-serif", fontSize: 14 }}>Loading…</div>}>
+      <AppInner />
+    </Suspense>
+  );
+}
+
+function AppInner() {
   const [route] = useState(parseRoute);
   const [session, setSessionState] = useState(getSession);
   const [stage, setStage] = useState(session ? session.role : (new URLSearchParams(window.location.search).get("signup") ? "signup_reseller" : "landing"));

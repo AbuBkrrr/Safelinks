@@ -3,7 +3,6 @@ import { ChevronRight, ArrowLeft, Wifi, Clock, Mail, MessageCircle, AlertCircle,
 import { T, Btn, Field, inputStyle, TransferPayBlock, Loading, formatMoney, AttachmentPicker } from "./ui.jsx";
 import { UsageCard, TrialCard, PromoFields, AccountPanel } from "./PortalExtras.jsx";
 import { api, fileToBase64 } from "./api.js";
-import { Html5Qrcode } from "html5-qrcode";
 import { useResource } from "./hooks.js";
 import { t } from "./i18n.js";
 
@@ -191,6 +190,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
         if (!window.isSecureContext && window.location.hostname !== "localhost") {
           throw new Error("Camera access requires HTTPS");
         }
+        // Loaded only when someone scans: it is most of the page weight.
+        const { Html5Qrcode } = await import("html5-qrcode");
         scanner = new Html5Qrcode("qr-reader");
         scannerRef.current = scanner;
         await scanner.start(

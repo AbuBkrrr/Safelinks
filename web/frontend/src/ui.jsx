@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { ChevronRight, Landmark, Hash, Upload, Radio, LogOut, Loader2, CheckCircle2, Mic, Paperclip, X, CloudUpload, Menu } from "lucide-react";
-import VoiceAssistant from "./VoiceAssistant.jsx";
+const VoiceAssistant = lazy(() => import("./VoiceAssistant.jsx"));
 import { dt, dtMatch } from "./dashboardI18n.js";
 import { storePendingBlob } from "./offline/offlineStore.js";
 import { makePlaceholder, isPlaceholder } from "./offline/attachmentPlaceholder.js";
@@ -468,11 +468,13 @@ export function Shell({ roleLabel, roleIcon: RoleIcon, tone, identity, tabs, act
         </nav>
         <div id="main-content" style={{ flex: 1, minWidth: 0, padding: narrow ? 12 : 22, maxWidth: 1180 }}>{children}</div>
       </div>
-      <VoiceAssistant
-        commands={voiceCommands}
-        lang={lang}
-        greeting={dt(lang, "voiceDashGreeting")}
-      />
+      <Suspense fallback={null}>
+        <VoiceAssistant
+          commands={voiceCommands}
+          lang={lang}
+          greeting={dt(lang, "voiceDashGreeting")}
+        />
+      </Suspense>
     </div>
   );
 }

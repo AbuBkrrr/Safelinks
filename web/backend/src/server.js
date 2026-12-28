@@ -1,6 +1,7 @@
 import http from "node:http";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { stat, readFile } from "node:fs/promises";
+import zlib from "node:zlib";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -88,13 +89,41 @@ async function serveFrontend(req, res, pathname) {
     file = path.join(FRONTEND_DIR, "index.html"); info = await stat(file);
   }
   const ext = path.extname(file).toLowerCase();
-  res.writeHead(200, {
+  const headers = {
     "Content-Type": FRONTEND_TYPES[ext] || "application/octet-stream",
-    "Content-Length": info.size,
     "Cache-Control": rel.startsWith("/assets/") ? "public, max-age=31536000, immutable" : ext === ".html" ? "no-cache" : "public, max-age=3600",
-  });
+    Vary: "Accept-Encoding",
+  };
+  // Text files go out compressed (about a quarter of the size), which
+  // matters most on mobile data. Compressed once, then kept in memory.
+  const enc = COMPRESSIBLE.has(ext) && info.size > 1024 ? pickEncoding(req.headers["accept-encoding"]) : null;
+  if (enc) {
+    const body = await compressedFile(file, info, enc);
+    res.writeHead(200, { ...headers, "Content-Encoding": enc, "Content-Length": body.length });
+    return res.end(req.method === "HEAD" ? undefined : body);
+  }
+  res.writeHead(200, { ...headers, "Content-Length": info.size });
   if (req.method === "HEAD") return res.end();
   createReadStream(file).pipe(res);
+}
+const COMPRESSIBLE = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".webmanifest", ".txt", ".map"]);
+function pickEncoding(accept = "") {
+  if (/\bbr\b/.test(accept)) return "br";
+  if (/\bgzip\b/.test(accept)) return "gzip";
+  return null;
+}
+const compressedCache = new Map();
+async function compressedFile(file, info, enc) {
+  const key = `${enc}:${file}:${info.mtimeMs}:${info.size}`;
+  let p = compressedCache.get(key);
+  if (!p) {
+    p = readFile(file).then((buf) => enc === "br"
+      ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 } })
+      : zlib.gzipSync(buf, { level: 9 }));
+    compressedCache.set(key, p);
+    p.catch(() => compressedCache.delete(key));
+  }
+  return p;
 }
 
 async function serveUpload(req, res, pathname) {
