@@ -94,17 +94,24 @@ export async function feeSummary(resellerId) {
   const by = Object.fromEntries(rows.map((r) => [r.status, r]));
   const owed = Number(by.owed?.fees || 0);
   const oldest = by.owed?.oldest ? Number(by.owed.oldest) : null;
-  const due = await feesDue(resellerId);
+  // Independent lookups: run them together (each is a trip to the database).
+  const [due, feePct, paused, cut, month] = await Promise.all([
+    feesDue(resellerId),
+    resellerFeePct(resellerId),
+    db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(resellerId),
+    cutOffAt(resellerId),
+    db.prepare("SELECT COALESCE(SUM(sale_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND created_at >= ?").get(resellerId, since.getTime()),
+  ]);
   return {
-    feePct: await resellerFeePct(resellerId),
+    feePct,
     owed: Math.round(owed * 100) / 100,
     owedSince: oldest,
     dueNow: due,
     locked: due > 0,
-    customersCut: !!(await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(resellerId))?.service_paused_at,
-    cutOffAt: await cutOffAt(resellerId),
+    customersCut: !!paused?.service_paused_at,
+    cutOffAt: cut,
     monthCollected: Math.round(Number(by.collected?.fees || 0) * 100) / 100 + Math.round(Number(by.paid?.fees || 0) * 100) / 100,
-    monthSales: Number((await db.prepare("SELECT COALESCE(SUM(sale_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND created_at >= ?").get(resellerId, since.getTime())).t),
+    monthSales: Number(month.t),
   };
 }
 

@@ -59,26 +59,56 @@ function normalizeParams(params) {
   return params.map((p) => (p === undefined ? null : p));
 }
 
+// The database can be far from the web server (each trip ~100-300 ms), and
+// platform settings, plans and plan prices are read on almost every page
+// but change rarely. Reads that touch only those tables are remembered for
+// 20 s; any write to them clears the memory at once.
+const CONFIG_TABLES = new Set(["integration_settings", "platform_plans", "plan_prices"]);
+const CONFIG_TTL_MS = 20000;
+const configCache = new Map();
+function configOnlyRead(sql) {
+  if (!/^\s*SELECT\b/i.test(sql)) return false;
+  const tables = [...sql.matchAll(/\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)/gi)].map((m) => m[1].toLowerCase());
+  return tables.length > 0 && tables.every((t) => CONFIG_TABLES.has(t));
+}
+const touchesConfig = (sql) => /\b(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM|ALTER\s+TABLE|TRUNCATE)\s+(?:integration_settings|platform_plans|plan_prices)\b/i.test(sql);
+export function clearConfigCache() { configCache.clear(); }
+
+async function query(pgSql, params, cacheable) {
+  if (cacheable) {
+    const key = pgSql + "\u0000" + JSON.stringify(params);
+    const hit = configCache.get(key);
+    if (hit && hit.until > Date.now()) return structuredClone(hit.rows);
+    const res = await pool.query(pgSql, params);
+    configCache.set(key, { until: Date.now() + CONFIG_TTL_MS, rows: res.rows });
+    return structuredClone(res.rows);
+  }
+  if (touchesConfig(pgSql)) configCache.clear();
+  const res = await pool.query(pgSql, params);
+  if (touchesConfig(pgSql)) configCache.clear();
+  return res;
+}
+
 export const db = {
   prepare(sql) {
     const pgSql = toPgSql(sql);
+    const cacheable = configOnlyRead(sql);
     return {
       async get(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
-        return res.rows[0];
+        const rows = cacheable ? await query(pgSql, normalizeParams(params), true) : (await query(pgSql, normalizeParams(params))).rows;
+        return rows[0];
       },
       async all(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
-        return res.rows;
+        return cacheable ? await query(pgSql, normalizeParams(params), true) : (await query(pgSql, normalizeParams(params))).rows;
       },
       async run(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
+        const res = await query(pgSql, normalizeParams(params));
         return { changes: res.rowCount };
       },
     };
   },
   async exec(sql) {
-    await pool.query(sql);
+    await query(sql, []);
   },
 };
 

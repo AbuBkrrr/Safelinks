@@ -26,7 +26,7 @@ import { registerRadiusRoutes } from "./routes/radius.js";
 import { registerInstallerRoutes } from "./routes/installer.js";
 import { registerInstallerPlanConfigRoutes } from "./routes/installerPlanConfig.js";
 import { registerVerifyRoutes } from "./routes/verify.js";
-import { registerPlanPricesRoutes, registerPublicPlansRoutes } from "./routes/planPrices.js";
+import { registerPlanPricesRoutes, registerPublicPlansRoutes, clearPublicPlansCache } from "./routes/planPrices.js";
 import { registerPaymentRoutes } from ".\/routes\/payments.js";
 
 const UPLOAD_CONTENT_TYPES = {
@@ -204,28 +204,51 @@ registerRadiusRoutes(router);
   registerPaymentRoutes(router);
   registerVerifyRoutes(router);
 
-  router.get("/health", async (req, res) =>
-    json(res, 200, { ok: true, service: "safelinks-backend" })
-  );
+  router.get("/health", async (req, res, { query }) => {
+    if (query?.db !== "1") return json(res, 200, { ok: true, service: "safelinks-backend" });
+    // Time to the database and back, from this server (3 tries).
+    const times = [];
+    for (let i = 0; i < 3; i++) { const t = Date.now(); await pool.query("SELECT 1"); times.push(Date.now() - t); }
+    return json(res, 200, { ok: true, dbRoundTripMs: times });
+  });
+
+  const statsBuf = new Map();
+  setInterval(() => {
+    for (const [bucket, s] of statsBuf) {
+      statsBuf.delete(bucket);
+      pool.query(
+        "INSERT INTO api_stats (id, window_start, total_calls, error_calls, total_ms, max_ms) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO UPDATE SET total_calls = api_stats.total_calls + $3, error_calls = api_stats.error_calls + $4, total_ms = api_stats.total_ms + $5, max_ms = GREATEST(api_stats.max_ms, $6)",
+        ["b" + bucket, bucket, s.calls, s.errors, s.ms, s.max]
+      ).catch(() => {});
+    }
+  }, 30000).unref();
+
+  // Shared hosting (Passenger) puts the app to sleep after a few quiet
+  // minutes, and the next visitor waits ~10 s while it starts again. A
+  // request to our own public address every 4 minutes keeps it awake.
+  const selfUrl = (process.env.APP_URL || "").replace(/\/$/, "");
+  if (/^https:\/\//.test(selfUrl) && !/localhost|127\.0\.0\.1/.test(selfUrl)) {
+    setInterval(() => { fetch(selfUrl + "/health", { signal: AbortSignal.timeout(20000) }).catch(() => {}); }, 4 * 60000).unref();
+  }
 
   const PORT = process.env.PORT || 4000;
   const server = http.createServer((req, res) => {
     /* __api_stats_injected */
+    // Counted in memory and written once every 30 s (not one database write per request).
     const __t0 = Date.now();
     res.on("finish", () => {
       try {
-        const ms = Date.now() - __t0;
         const bucket = Math.floor(Date.now() / 60000) * 60000;
-        const bucketId = "b" + bucket;
-        const isErr = res.statusCode >= 400 ? 1 : 0;
-        pool.query(
-          "INSERT INTO api_stats (id, window_start, total_calls, error_calls, total_ms, max_ms) VALUES ($1,$2,1,$3,$4,$4) ON CONFLICT (id) DO UPDATE SET total_calls = api_stats.total_calls + 1, error_calls = api_stats.error_calls + $3, total_ms = api_stats.total_ms + $4, max_ms = GREATEST(api_stats.max_ms, $4)",
-          [bucketId, bucket, isErr, ms]
-        ).catch(() => {});
+        const s = statsBuf.get(bucket) || { calls: 0, errors: 0, ms: 0, max: 0 };
+        const ms = Date.now() - __t0;
+        s.calls++; if (res.statusCode >= 400) s.errors++; s.ms += ms; s.max = Math.max(s.max, ms);
+        statsBuf.set(bucket, s);
       } catch (_) {}
     });
     const pathname = new URL(req.url, "http://localhost").pathname;
     if (pathname.startsWith("/api/speedtest/") && handleSpeedtest(req, res, pathname)) return;
+    // Any Super Admin change may touch plans, prices or the currency.
+    if (req.method !== "GET" && pathname.startsWith("/api/admin/")) clearPublicPlansCache();
 
     // The website itself, when this process also hosts it (cPanel).
     if (FRONTEND_DIR && (req.method === "GET" || req.method === "HEAD") && !/^\/(api|uploads|downloads|health)(\/|$)/.test(pathname)) {

@@ -721,10 +721,10 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const plans = await db.prepare("SELECT * FROM platform_plans ORDER BY id").all();
     // Same price and device limit Super Admin sees and sets.
-    for (const p of plans) {
+    await Promise.all(plans.map(async (p) => {
       p.price = (await platformPlanPrice(p)).price;
       p.max_devices_per_client = p.max_devices ?? p.max_devices_per_client;
-    }
+    }));
     json(res, 200, { plans });
   });
 
