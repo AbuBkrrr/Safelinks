@@ -53,10 +53,35 @@ export async function migrateMarketing() {
     CREATE TABLE IF NOT EXISTS mkt_sends (lead_id TEXT NOT NULL, campaign TEXT NOT NULL, channel TEXT, created_at BIGINT, PRIMARY KEY (lead_id, campaign));
     ALTER TABLE mkt_sends ADD COLUMN IF NOT EXISTS ok INTEGER DEFAULT 1;
     ALTER TABLE mkt_sends ADD COLUMN IF NOT EXISTS error TEXT;
+    ALTER TABLE mkt_sends ADD COLUMN IF NOT EXISTS wamid TEXT;
+    CREATE INDEX IF NOT EXISTS idx_mkt_sends_wamid ON mkt_sends(wamid);
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS region TEXT;
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS kind TEXT;
+    -- 'yes' (WhatsApp delivered / replied / marked), 'no' (Meta: not on WhatsApp / marked), NULL = not known yet
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS whatsapp TEXT;
+    ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS whatsapp_at BIGINT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_device_key TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS meta_pixel_id TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS ga_measurement_id TEXT;
   `);
+  // One lead per phone number and per email (names may repeat).
+  for (const sql of [
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_mkt_leads_phone ON mkt_leads(phone) WHERE phone IS NOT NULL AND phone <> ''",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_mkt_leads_email ON mkt_leads(LOWER(email)) WHERE email IS NOT NULL AND email <> ''",
+  ]) { try { await db.exec(sql); } catch (e) { console.error("[marketing] duplicate leads exist, unique index skipped:", e.message); } }
+  // Country from the phone's country code, for leads uploaded without one.
+  for (const [code, cc] of PHONE_CC) await db.prepare("UPDATE mkt_leads SET country = ? WHERE (country IS NULL OR country = '') AND phone LIKE ?").run(cc, code + "%");
+}
+
+// Calling codes of the countries SafeLinks sells in -> ISO country code.
+const PHONE_CC = [["234", "NG"], ["233", "GH"], ["254", "KE"], ["256", "UG"], ["255", "TZ"], ["250", "RW"], ["27", "ZA"], ["260", "ZM"], ["20", "EG"], ["212", "MA"], ["221", "SN"], ["225", "CI"], ["237", "CM"], ["229", "BJ"], ["228", "TG"], ["226", "BF"], ["223", "ML"], ["227", "NE"], ["44", "GB"], ["1", "US"]];
+const COUNTRY_NAMES = { nigeria: "NG", ghana: "GH", kenya: "KE", uganda: "UG", tanzania: "TZ", rwanda: "RW", "south africa": "ZA", zambia: "ZM", egypt: "EG", morocco: "MA", senegal: "SN", "cote d'ivoire": "CI", "côte d'ivoire": "CI", "ivory coast": "CI", cameroon: "CM", benin: "BJ", togo: "TG", "united kingdom": "GB", uk: "GB", "united states": "US", usa: "US" };
+function countryCode(v, phone) {
+  const t = String(v || "").trim();
+  if (/^[A-Za-z]{2}$/.test(t)) return t.toUpperCase();
+  if (COUNTRY_NAMES[t.toLowerCase()]) return COUNTRY_NAMES[t.toLowerCase()];
+  const d = String(phone || "").replace(/\D/g, "");
+  return (PHONE_CC.find(([c]) => d.startsWith(c)) || [])[1] || null;
 }
 
 // ---- helpers -----------------------------------------------------------
@@ -195,9 +220,17 @@ export function registerMarketingRoutes(router) {
     if (!name || (!email && !phone)) return json(res, 400, { error: "Your name and a phone number or email, please" });
     if (email && !/^\S+@\S+\.\S+$/.test(email)) return json(res, 400, { error: "That email doesn't look right" });
     const g = geo(clientIp(req));
-    const lid = id("ml");
-    await db.prepare("INSERT INTO mkt_leads (id,slug,device_key,name,email,phone,company,message,country,city,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(lid, clean(b.slug, 64) || "", deviceKey(b, req.headers["user-agent"]), name, email, phone, clean(b.company, 120), clean(b.message, 1000), g.country || null, g.city || null, "new", Date.now());
+    const nPhone = phone ? normalizePhone(phone) : null, nEmail = email ? email.toLowerCase() : null;
+    // Same phone or email as an existing lead: update that lead, don't add a second one.
+    const conds = [nPhone && "phone = ?", nEmail && "LOWER(email) = ?"].filter(Boolean);
+    const prev = conds.length ? await db.prepare(`SELECT id FROM mkt_leads WHERE ${conds.join(" OR ")} LIMIT 1`).get(...[nPhone, nEmail].filter(Boolean)) : null;
+    if (prev) {
+      await db.prepare("UPDATE mkt_leads SET name = COALESCE(NULLIF(?, ''), name), company = COALESCE(NULLIF(?, ''), company), message = COALESCE(NULLIF(?, ''), message), email = COALESCE(email, ?::text), phone = COALESCE(phone, ?::text), status = CASE WHEN status IN ('lost','unsubscribed') THEN status ELSE 'new' END WHERE id = ?")
+        .run(name, clean(b.company, 120) || "", clean(b.message, 1000) || "", nEmail, nPhone, prev.id);
+    } else {
+      await db.prepare("INSERT INTO mkt_leads (id,slug,device_key,name,email,phone,company,message,country,city,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(id("ml"), clean(b.slug, 64) || "", deviceKey(b, req.headers["user-agent"]), name, nEmail, nPhone, clean(b.company, 120), clean(b.message, 1000), g.country || null, g.city || null, "new", Date.now());
+    }
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "lead", "New marketing lead", `${name}${g.city ? " · " + g.city : ""}${g.country ? ", " + g.country : ""} wants a demo.`, Date.now(), 0, "marketing");
     json(res, 201, { ok: true });
@@ -300,7 +333,7 @@ export function registerMarketingRoutes(router) {
 
   router.put("/api/admin/marketing/leads/:id", async (req, res, { params, body }) => {
     if (!superAdmin(req, res)) return;
-    const st = ["new", "contacted", "demo booked", "converted", "lost", "unsubscribed"].includes(body?.status) ? body.status : null;
+    const st = ["new", "contacted", "replied", "demo booked", "converted", "lost", "unsubscribed"].includes(body?.status) ? body.status : null;
     if (!st) return json(res, 400, { error: "Unknown status" });
     await db.prepare("UPDATE mkt_leads SET status = ? WHERE id = ?").run(st, params.id);
     json(res, 200, { ok: true });
@@ -314,23 +347,82 @@ export function registerMarketingRoutes(router) {
     const source = clean(body?.source, 60) || "Uploaded list";
     const rows = Array.isArray(body?.rows) ? body.rows.slice(0, 20000) : [];
     if (!rows.length) return json(res, 400, { error: "No contacts found in the file" });
-    const existing = await db.prepare("SELECT LOWER(email) AS e, phone FROM mkt_leads").all();
-    const seenE = new Set(existing.map((r) => r.e).filter(Boolean));
-    const seenP = new Set(existing.map((r) => normalizePhone(r.phone)).filter(Boolean));
-    let added = 0, duplicates = 0, invalid = 0;
-    const now = Date.now();
+    const existing = await db.prepare("SELECT id, LOWER(email) AS e, phone FROM mkt_leads").all();
+    const byE = new Map(existing.filter((r) => r.e).map((r) => [r.e, r.id]));
+    const byP = new Map(existing.filter((r) => r.phone).map((r) => [normalizePhone(r.phone), r.id]));
+    const seenE = new Set(byE.keys()), seenP = new Set(byP.keys());
+    let duplicates = 0, invalid = 0;
+    const now = Date.now(), fresh = [], fill = [];
     for (const r of rows) {
       const emailRaw = clean(r?.email, 120)?.toLowerCase() || null;
       const email = emailRaw && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(emailRaw) ? emailRaw : null;
       const phone = clean(r?.phone, 30) ? normalizePhone(r.phone) : null;
       if (!email && !phone) { invalid++; continue; }
-      if ((email && seenE.has(email)) || (phone && seenP.has(phone))) { duplicates++; continue; }
+      // Same phone or email = same lead, even under a different name.
+      if ((email && seenE.has(email)) || (phone && seenP.has(phone))) {
+        duplicates++;
+        // Already a lead: fill in what it's missing (name, place, type), never add a copy.
+        const lid = (phone && byP.get(phone)) || (email && byE.get(email));
+        const freeEmail = email && !seenE.has(email) ? email : null; // an email another lead uses stays there
+        if (freeEmail) seenE.add(freeEmail);
+        if (lid) fill.push([lid, clean(r?.name, 80), clean(r?.company, 80), clean(r?.region, 60), clean(r?.city, 60), countryCode(r?.country, phone), clean(r?.kind, 60), freeEmail]);
+        continue;
+      }
       if (email) seenE.add(email); if (phone) seenP.add(phone);
-      await db.prepare("INSERT INTO mkt_leads (id,slug,name,email,phone,company,source,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
-        .run(id("ml"), null, clean(r?.name, 80), email, phone, clean(r?.company, 80), source, "new", now);
-      added++;
+      fresh.push([id("ml"), null, clean(r?.name, 80), email, phone, clean(r?.company, 80), source, "new", now,
+        clean(r?.region, 60), clean(r?.city, 60), countryCode(r?.country, phone), clean(r?.kind, 60)]);
     }
-    json(res, 200, { added, duplicates, invalid });
+    // Many rows per statement: one trip to the database per 200 leads.
+    for (let i = 0; i < fresh.length; i += 200) {
+      const chunk = fresh.slice(i, i + 200);
+      await db.prepare(`INSERT INTO mkt_leads (id,slug,name,email,phone,company,source,status,created_at,region,city,country,kind) VALUES ${chunk.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",")} ON CONFLICT DO NOTHING`)
+        .run(...chunk.flat());
+    }
+    // Several file rows for one lead (branches sharing a number): first non-empty value wins.
+    const merged = new Map();
+    for (const f of fill) { const m = merged.get(f[0]); merged.set(f[0], m ? m.map((v, i) => v || f[i] || null) : f); }
+    const fills = [...merged.values()];
+    let updated = 0;
+    for (let i = 0; i < fills.length; i += 200) {
+      const chunk = fills.slice(i, i + 200);
+      const r = await db.prepare(`UPDATE mkt_leads l SET
+          name = CASE WHEN COALESCE(l.name,'') = '' OR l.name ~ '^[^0-9]{0,25}:[\\s/+0-9]*$' THEN COALESCE(v.n, l.name) ELSE l.name END,
+          company = COALESCE(NULLIF(l.company,''), v.co), region = COALESCE(NULLIF(l.region,''), v.r), city = COALESCE(NULLIF(l.city,''), v.ci),
+          country = COALESCE(NULLIF(l.country,''), v.c), kind = COALESCE(NULLIF(l.kind,''), v.k), email = COALESCE(l.email, v.e)
+        FROM (VALUES ${chunk.map(() => "(?,?::text,?::text,?::text,?::text,?::text,?::text,?::text)").join(",")}) AS v(id,n,co,r,ci,c,k,e)
+        WHERE l.id = v.id AND (COALESCE(l.name,'') = '' OR l.name ~ '^[^0-9]{0,25}:[\\s/+0-9]*$' OR (COALESCE(l.region,'') = '' AND v.r IS NOT NULL)
+          OR (COALESCE(l.country,'') = '' AND v.c IS NOT NULL) OR (COALESCE(l.kind,'') = '' AND v.k IS NOT NULL) OR (l.email IS NULL AND v.e IS NOT NULL))`).run(...chunk.flat());
+      updated += Number(r?.changes ?? r?.rowCount ?? 0);
+    }
+    json(res, 200, { added: fresh.length, updated, duplicates, invalid });
+  });
+
+  // Totals: how many leads, how reachable, and where they are.
+  router.get("/api/admin/marketing/leads/summary", async (req, res) => {
+    if (!superAdmin(req, res)) return;
+    const [t, byCountry, byRegion, bySource, byStatus] = await Promise.all([
+      db.prepare(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE phone IS NOT NULL AND phone <> '') AS phones,
+        COUNT(*) FILTER (WHERE email IS NOT NULL AND email <> '') AS emails,
+        COUNT(*) FILTER (WHERE whatsapp = 'yes') AS wa_yes, COUNT(*) FILTER (WHERE whatsapp = 'no') AS wa_no,
+        COUNT(*) FILTER (WHERE whatsapp IS NULL AND phone IS NOT NULL AND phone <> '') AS wa_unknown,
+        COUNT(*) FILTER (WHERE COALESCE(region,'') <> '' OR COALESCE(city,'') <> '') AS located,
+        COUNT(*) FILTER (WHERE status = 'unsubscribed') AS unsubscribed FROM mkt_leads`).get(),
+      db.prepare("SELECT COALESCE(NULLIF(country,''),'none') AS k, COUNT(*) AS n FROM mkt_leads GROUP BY 1 ORDER BY 2 DESC").all(),
+      db.prepare("SELECT COALESCE(NULLIF(region,''), NULLIF(city,''), 'Not known') AS k, COUNT(*) AS n FROM mkt_leads GROUP BY 1 ORDER BY 2 DESC LIMIT 60").all(),
+      db.prepare("SELECT COALESCE(NULLIF(source,''), NULLIF(slug,''), 'Demo form') AS k, COUNT(*) AS n FROM mkt_leads GROUP BY 1 ORDER BY 2 DESC").all(),
+      db.prepare("SELECT status AS k, COUNT(*) AS n FROM mkt_leads GROUP BY 1 ORDER BY 2 DESC").all(),
+    ]);
+    const num = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Number(v)]));
+    const rows = (a) => a.map((r) => ({ ...r, n: Number(r.n) }));
+    json(res, 200, { totals: num(t), byCountry: rows(byCountry), byRegion: rows(byRegion), bySource: rows(bySource), byStatus: rows(byStatus) });
+  });
+
+  // Mark a lead as on / not on WhatsApp after checking by hand.
+  router.put("/api/admin/marketing/leads/:id/whatsapp", async (req, res, { params, body }) => {
+    if (!superAdmin(req, res)) return;
+    const v = body?.whatsapp === "yes" ? "yes" : body?.whatsapp === "no" ? "no" : null;
+    await db.prepare("UPDATE mkt_leads SET whatsapp = ?, whatsapp_at = ? WHERE id = ?").run(v, v ? Date.now() : null, params.id);
+    json(res, 200, { ok: true });
   });
 
   // Which channels can reach leads right now, and what's missing.
@@ -375,14 +467,14 @@ export function registerMarketingRoutes(router) {
 
     const campaign = channel + ":" + crypto.createHash("sha1").update([subject, msg, template, language, ...extra].join("\n")).digest("hex").slice(0, 16);
     const contact = channel === "email" ? "email" : "phone";
-    const where = `l.${contact} IS NOT NULL AND l.status <> 'unsubscribed' AND NOT EXISTS (SELECT 1 FROM mkt_sends x WHERE x.lead_id = l.id AND x.campaign = ?)${st ? " AND l.status = ?" : ""}`;
+    const where = `l.${contact} IS NOT NULL AND l.status <> 'unsubscribed'${channel === "whatsapp" ? " AND COALESCE(l.whatsapp,'') <> 'no'" : ""} AND NOT EXISTS (SELECT 1 FROM mkt_sends x WHERE x.lead_id = l.id AND x.campaign = ?)${st ? " AND l.status = ?" : ""}`;
     const args = st ? [campaign, st] : [campaign];
     const rows = await db.prepare(`SELECT l.id, l.name, l.email, l.phone FROM mkt_leads l WHERE ${where} ORDER BY l.created_at LIMIT 200`).all(...args);
     const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
     const first = (n) => String(n || "").trim().split(/\s+/)[0] || "there";
     let sent = 0, failed = 0, lastError = null;
     for (const l of rows) {
-      let ok = false, err = null;
+      let ok = false, err = null, wamid = null;
       if (channel === "email") {
         const text = msg.replace(/\{name\}/g, first(l.name))
           + `\n\n--\nSafeLinks · ${app}\nDon't want these emails? Unsubscribe: ${app}/api/mkt/unsubscribe?l=${l.id}&t=${unsubToken(l.id)}`;
@@ -393,11 +485,11 @@ export function registerMarketingRoutes(router) {
         ok = o.status === "sent"; err = o.error;
       } else {
         const o = await sendWhatsAppTemplate({ to: l.phone, template, language, params: [first(l.name), ...extra] .slice(0, Math.max(0, Number(body?.vars) || 0)) });
-        ok = o.sent; err = o.error;
+        ok = o.sent; err = o.error; wamid = o.wamid || null;
       }
       // Failures are recorded too, so a bad number isn't retried on every press.
-      await db.prepare("INSERT INTO mkt_sends (lead_id, campaign, channel, created_at, ok, error) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING")
-        .run(l.id, campaign, channel, Date.now(), ok ? 1 : 0, ok ? null : String(err || "failed").slice(0, 200));
+      await db.prepare("INSERT INTO mkt_sends (lead_id, campaign, channel, created_at, ok, error, wamid) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(l.id, campaign, channel, Date.now(), ok ? 1 : 0, ok ? null : String(err || "failed").slice(0, 200), wamid);
       if (ok) { sent++; await db.prepare("UPDATE mkt_leads SET status = 'contacted' WHERE id = ? AND status = 'new'").run(l.id); }
       else { failed++; lastError = err; }
       // A provider-wide problem (bad key, no template): stop instead of burning through the list.
@@ -408,6 +500,52 @@ export function registerMarketingRoutes(router) {
     }
     const left = await db.prepare(`SELECT COUNT(*) AS n FROM mkt_leads l WHERE ${where}`).get(...args);
     json(res, 200, { sent, failed, remaining: Number(left.n), lastError });
+  });
+
+  // Meta WhatsApp webhook. In Meta: WhatsApp > Configuration > Webhook,
+  // callback https://<site>/api/whatsapp/webhook, verify token = WHATSAPP_VERIFY_TOKEN,
+  // subscribe to "messages". WHATSAPP_APP_SECRET (App settings > Basic) signs each call.
+  router.get("/api/whatsapp/webhook", async (req, res, { query }) => {
+    const want = process.env.WHATSAPP_VERIFY_TOKEN;
+    if (want && query["hub.mode"] === "subscribe" && query["hub.verify_token"] === want) {
+      res.writeHead(200, { "Content-Type": "text/plain" }); return res.end(String(query["hub.challenge"] || ""));
+    }
+    return json(res, 403, { error: "Verification failed" });
+  });
+
+  router.post("/api/whatsapp/webhook", async (req, res, { body, headers, rawBody }) => {
+    const secret = process.env.WHATSAPP_APP_SECRET;
+    const sig = String(headers["x-hub-signature-256"] || "");
+    const good = secret && rawBody && sig.startsWith("sha256=") &&
+      sig.length === 71 && crypto.timingSafeEqual(Buffer.from(sig.slice(7)), Buffer.from(crypto.createHmac("sha256", secret).update(rawBody).digest("hex")));
+    if (!good) return json(res, 401, { error: "Bad signature" });
+    json(res, 200, { ok: true }); // answer Meta at once; work below
+    try {
+      for (const entry of body?.entry || []) for (const ch of entry.changes || []) {
+        const v = ch.value || {};
+        for (const st of v.statuses || []) {
+          const code = Number(st.errors?.[0]?.code) || 0;
+          const verdict = ["delivered", "read"].includes(st.status) ? "yes" : (st.status === "failed" && code === 131026) ? "no" : null;
+          if (!verdict) continue;
+          const lead = (await db.prepare("SELECT lead_id FROM mkt_sends WHERE wamid = ?").get(st.id))?.lead_id;
+          const phone = normalizePhone(st.recipient_id);
+          await db.prepare(`UPDATE mkt_leads SET whatsapp = ?, whatsapp_at = ? WHERE ${lead ? "id = ?" : "phone = ?"}`).run(verdict, Date.now(), lead || phone);
+        }
+        for (const m of v.messages || []) {
+          const phone = normalizePhone(m.from);
+          const text = String(m.text?.body || m.button?.text || "").trim();
+          const l = await db.prepare("SELECT id, name FROM mkt_leads WHERE phone = ?").get(phone);
+          if (!l) continue;
+          if (/^(stop|unsubscribe|cancel|end|quit)\b/i.test(text)) {
+            await db.prepare("UPDATE mkt_leads SET status = 'unsubscribed', whatsapp = 'yes', whatsapp_at = ? WHERE id = ?").run(Date.now(), l.id);
+            continue;
+          }
+          await db.prepare("UPDATE mkt_leads SET whatsapp = 'yes', whatsapp_at = ?, status = CASE WHEN status IN ('new','contacted') THEN 'replied' ELSE status END WHERE id = ?").run(Date.now(), l.id);
+          await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+            .run(id("n"), "super_admin", "lead", "Lead replied on WhatsApp", `${l.name || phone}: ${text.slice(0, 140)}`, Date.now(), 0, "marketing");
+        }
+      }
+    } catch (e) { console.error("[whatsapp webhook]", e.message); }
   });
 
   // Public: one-click unsubscribe from the link in marketing emails.
@@ -421,7 +559,7 @@ export function registerMarketingRoutes(router) {
   router.get("/api/admin/marketing/export/:what", async (req, res, { params }) => {
     if (!superAdmin(req, res)) return;
     const rows = params.what === "leads"
-      ? await db.prepare("SELECT created_at, name, phone, email, company, country, city, status, slug, source, message FROM mkt_leads ORDER BY created_at DESC").all()
+      ? await db.prepare("SELECT created_at, name, phone, email, kind, company, region, city, country, whatsapp, status, source, slug, message FROM mkt_leads ORDER BY created_at DESC").all()
       : await db.prepare("SELECT created_at, slug, device_no, open_no, new_device, country, region, city, lat, lon, model, os, os_version, browser, device_type, lang, timezone, in_app, utm_source, utm_medium, utm_campaign FROM mkt_visits ORDER BY created_at DESC LIMIT 50000").all();
     const cols = rows[0] ? Object.keys(rows[0]) : ["empty"];
     const esc = (v) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };

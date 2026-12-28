@@ -126,7 +126,7 @@ export async function listWhatsAppTemplates() {
 /** Send one approved template. params fill {{1}}, {{2}}… in the body. */
 export async function sendWhatsAppTemplate({ to, template, language, params = [], kind = "marketing" }) {
   const phone = normalizePhone(to);
-  let status = "failed", error = null;
+  let status = "failed", error = null, wamid = null;
   if (!phone) error = "invalid phone";
   else {
     try {
@@ -138,10 +138,10 @@ export async function sendWhatsAppTemplate({ to, template, language, params = []
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error?.message || `HTTP ${r.status}`);
-      status = "sent";
+      status = "sent"; wamid = j.messages?.[0]?.id || null;
     } catch (e) { error = String(e.message || e).slice(0, 200); }
   }
   await db.prepare("INSERT INTO messages (id,reseller_id,to_phone,channel,kind,body,status,error,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
     .run(id("msg"), null, phone || String(to || ""), "whatsapp", kind, `[template ${template}] ${params.join(" | ")}`.slice(0, 500), status, error, Date.now());
-  return { sent: status === "sent", error };
+  return { sent: status === "sent", error, wamid };
 }

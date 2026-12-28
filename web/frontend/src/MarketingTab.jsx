@@ -48,27 +48,85 @@ async function download(what) {
 // Turns a CSV/Excel export or a pasted list into contacts. Uses the header
 // row when there is one (name, email, phone, company); otherwise picks the
 // email and phone out of each line and keeps the rest as the name.
+/** Split CSV text into rows, honouring "quoted, fields" and "" escapes. */
+function csvRows(text, delim) {
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(cell.trim()); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell.trim()); cell = "";
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell.trim()); if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+const EMAIL_RE = /[^\s,;<>"]+@[^\s,;<>"]+\.[a-z]{2,}/i;
+const PHONE_RE = /\+?\d[\d\s-]{6,}\d/;
+
+/** Contacts from a CSV/TXT upload or pasted text. Reads name, email, phone,
+ *  company, state/region, city, country and type columns when there is a
+ *  header row; otherwise picks emails and phone numbers out of each line. */
 export function parseContacts(text) {
-  const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (!lines.length) return [];
-  const delim = [",", ";", "\t"].sort((a, b) => lines[0].split(b).length - lines[0].split(a).length)[0];
-  const split = (l) => l.split(delim).map((c) => c.trim().replace(/^"|"$/g, ""));
-  const head = split(lines[0]).map((h) => h.toLowerCase());
-  const col = (re) => head.findIndex((h) => re.test(h));
-  const ci = { name: col(/name|full/), email: col(/e-?mail/), phone: col(/phone|mobile|whatsapp|tel|number/), company: col(/company|business|organi/) };
+  const raw = String(text || "").replace(/^\uFEFF/, "");
+  const first = raw.split(/\r?\n/).find((l) => l.trim()) || "";
+  if (!first) return [];
+  const delim = [",", ";", "\t"].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = csvRows(raw, delim);
+  const head = rows[0].map((h) => h.toLowerCase());
+  const col = (re, not) => head.findIndex((h) => re.test(h) && !(not && not.test(h)));
+  const ci = {
+    name: col(/^(full ?)?name$|business|company name|contact name|^lead$/),
+    email: col(/e-?mail/),
+    phone: col(/phone|mobile|whatsapp|tel|number|contact no/, /link|search/),
+    company: col(/^company$|organi[sz]ation/),
+    region: col(/state|region|area|province|county|lga/),
+    city: col(/^city$|^town$/),
+    country: col(/country/),
+    kind: col(/^type$|category|kind/),
+  };
+  if (ci.name < 0) ci.name = col(/name/);
   const out = [];
   if (ci.email >= 0 || ci.phone >= 0) {
-    for (const l of lines.slice(1)) {
-      const c = split(l), g = (k) => (ci[k] >= 0 ? c[ci[k]] || "" : "");
-      out.push({ name: g("name"), email: g("email"), phone: g("phone"), company: g("company") });
+    for (const c of rows.slice(1)) {
+      const g = (k) => (ci[k] >= 0 ? c[ci[k]] || "" : "");
+      // "+2348012345678 / +2347012345678": first number is the contact.
+      const phone = (g("phone").match(PHONE_RE) || [""])[0].replace(/[\s-]/g, "");
+      const email = (g("email").match(EMAIL_RE) || [""])[0];
+      out.push({ name: g("name"), email, phone, company: g("company"), region: g("region"), city: g("city"), country: g("country"), kind: g("kind") });
     }
-  } else {
-    for (const l of lines) {
-      const email = (l.match(/[^\s,;<>"]+@[^\s,;<>"]+\.[a-z]{2,}/i) || [""])[0];
-      const phone = (l.replace(email, "").match(/\+?\d[\d\s-]{6,}\d/) || [""])[0].replace(/[\s-]/g, "");
-      const name = l.replace(email, "").replace(/\+?\d[\d\s-]{6,}\d/, "").replace(/[,;\t<>"]+/g, " ").trim();
-      out.push({ name, email, phone, company: "" });
+    return out.filter((r) => r.email || r.phone);
+  }
+  // Block layout (one business per paragraph): "12. Name  [Type]" then detail lines.
+  const blocks = raw.split(/\r?\n\s*\r?\n/).map((b) => b.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)).filter((b) => b.length > 1);
+  if (blocks.length > 2 && blocks.filter((b) => /^\d+\.\s/.test(b[0])).length >= blocks.length / 2) {
+    for (const b of blocks) {
+      const m = b[0].match(/^\d+\.\s+(.*?)\s*(?:\[(.*)\])?$/);
+      if (!m) continue;
+      const loc = b[1] && !/:/.test(b[1]) ? b[1].split(",").map((x) => x.trim()) : [];
+      const body = b.join("\n");
+      const phone = ((body.match(/Phone\/WhatsApp:\s*([^\n]*)/i) || [])[1] || body).match(PHONE_RE);
+      const email = body.match(EMAIL_RE);
+      out.push({ name: m[1], kind: m[2] || "", phone: phone ? phone[0].replace(/[\s-]/g, "") : "", email: email ? email[0] : "",
+        company: "", region: loc.length > 1 ? loc[0] : "", country: loc.length ? loc[loc.length - 1] : "", city: "" });
     }
+    return out.filter((r) => r.email || r.phone);
+  }
+  // Free text: one person per line.
+  for (const l of raw.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
+    const email = (l.match(EMAIL_RE) || [""])[0];
+    const phone = (l.replace(email, "").match(PHONE_RE) || [""])[0].replace(/[\s-]/g, "");
+    const name = l.replace(email, "").replace(PHONE_RE, "").replace(/^[\w /]+:\s*/, "").replace(/[,;\t<>"]+/g, " ").trim();
+    out.push({ name: /^[\d\s+/-]*$/.test(name) ? "" : name, email, phone, company: "" });
   }
   return out.filter((r) => r.email || r.phone);
 }
@@ -149,13 +207,42 @@ function MessageLeads({ showToast, onSent }) {
   );
 }
 
+function LeadsSummary({ data, onPickRegion }) {
+  if (!data) return null;
+  const t = data.totals || {};
+  const pct = (n) => (t.phones ? ` (${Math.round((n / t.phones) * 100)}%)` : "");
+  const rows = (a, fmt) => a.map((r) => ({ key: fmt ? fmt(r) : r.k, n: r.n }));
+  return (<>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 12 }}>
+      <StatCard icon={Megaphone} label="Total leads" value={t.total} sub={`${t.phones} with phone · ${t.emails} with email`} />
+      <StatCard icon={CheckCircle2} label="On WhatsApp" value={t.wa_yes} sub={`confirmed${pct(t.wa_yes)}`} tone={T.success} />
+      <StatCard icon={Smartphone} label="Not on WhatsApp" value={t.wa_no} sub="skipped by WhatsApp sends" tone={T.danger} />
+      <StatCard icon={Eye} label="WhatsApp not checked" value={t.wa_unknown} sub="confirmed when a message is delivered" tone={T.warning} />
+      <StatCard icon={Globe} label="Location known" value={t.located} sub={`of ${t.total} · ${t.unsubscribed} unsubscribed`} tone={T.primary} />
+    </div>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 12, marginBottom: 12 }}>
+      <Panel title="By state / area">
+        <Bars rows={rows(data.byRegion, (r) => r.k)} max={12} />
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 8 }}>
+          {data.byRegion.slice(0, 30).map((r) => <button key={r.k} onClick={() => onPickRegion(r.k === "Not known" ? "-" : r.k)} style={{ fontSize: 11.5, border: `1px solid ${T.border}`, background: "#fff", borderRadius: 12, padding: "2px 8px", cursor: "pointer" }}>{r.k} · {r.n}</button>)}
+        </div>
+      </Panel>
+      <Panel title="By country"><Bars rows={rows(data.byCountry, (r) => (r.k === "none" ? "Not known" : `${flag(r.k)} ${cname(r.k)}`))} /></Panel>
+      <Panel title="By list"><Bars rows={rows(data.bySource)} /><div style={{ marginTop: 10 }}><Bars rows={rows(data.byStatus)} /></div></Panel>
+    </div>
+  </>);
+}
+
 export default function MarketingTab({ showToast = () => {} }) {
   const [days, setDays] = useState(30);
   const [view, setView] = useState("overview");
   const [ov, reloadOv] = useLoad(`/api/admin/marketing/overview?days=${days}`);
   const [opensSlug, setOpensSlug] = useState("");
   const [opens, reloadOpens] = useLoad(`/api/admin/marketing/opens${opensSlug ? `?slug=${encodeURIComponent(opensSlug)}` : ""}`);
-  const [leads, reloadLeads] = useLoad("/api/admin/marketing/leads");
+  const [leads, reloadLeadsList] = useLoad("/api/admin/marketing/leads");
+  const [lsum, reloadSummary] = useLoad("/api/admin/marketing/leads/summary");
+  const reloadLeads = () => { reloadLeadsList(); reloadSummary(); };
+  const [lf, setLf] = useState({ q: "", region: "", wa: "" });
   const [settings] = useLoad("/api/admin/marketing/settings");
   const [nl, setNl] = useState({ label: "", channel: "whatsapp", campaign: "" });
   const [qr, setQr] = useState(null);
@@ -307,10 +394,11 @@ export default function MarketingTab({ showToast = () => {} }) {
           </div>)}
 
         {view === "leads" && (<>
+          <LeadsSummary data={lsum.data} onPickRegion={(r) => setLf({ ...lf, region: r })} />
           <Panel title="Upload leads" style={{ marginBottom: 12 }}>
             <div style={{ fontSize: 13, color: T.sub, marginBottom: 10, lineHeight: 1.5 }}>
               Choose a CSV file (in Excel or Google Sheets: File → Save as / Download → CSV), or paste emails and phone numbers, one person per line.
-              Columns named name, email, phone and company are picked up automatically. People already in your leads are skipped.
+              Columns named name, email, phone and company are picked up automatically. Each phone number and email is kept once: people already in your leads are not added again, but missing details (name, state, type) are filled in from the file.
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 10 }}>
               <Field label="File (.csv or .txt)"><input type="file" accept=".csv,.txt,text/csv,text/plain" style={inputStyle}
@@ -328,7 +416,7 @@ export default function MarketingTab({ showToast = () => {} }) {
                 setImp({ ...imp, busy: true });
                 try {
                   const r = await http.post("/api/admin/marketing/leads/import", { rows: parsed, source: imp.source, consent: imp.consent });
-                  showToast(`Added ${r.added} · ${r.duplicates} already in your leads${r.invalid ? ` · ${r.invalid} without a valid email or phone` : ""}`);
+                  showToast(`Added ${r.added} · ${r.duplicates} already in your leads${r.updated ? ` (${r.updated} of them filled in with new details)` : ""}${r.invalid ? ` · ${r.invalid} without a valid email or phone` : ""}`);
                   setImp({ text: "", source: "", consent: false, busy: false }); reloadLeads();
                 } catch (e) { showToast(e.message, "error"); setImp((x) => ({ ...x, busy: false })); }
               }}><UserPlus size={13} /> Upload {parsed.length ? `${parsed.length} contacts` : ""}</Btn>
@@ -338,25 +426,55 @@ export default function MarketingTab({ showToast = () => {} }) {
             </div>
           </Panel>
           <Panel title="Leads (demo form and uploaded lists)" action={<Btn size="sm" variant="outline" onClick={() => download("leads")}><Download size={12} /> CSV</Btn>}>
-            {(leads.data?.leads || []).length === 0 ? <EmptyRow text="No leads yet" /> : (
-              <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                <thead><tr style={{ textAlign: "left", color: T.sub }}>{["When", "Name", "Contact", "Where", "Link", "This device opened the page", "Status", ""].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
-                <tbody>{leads.data.leads.map((l) => (
-                  <tr key={l.id} style={{ borderTop: `1px solid ${T.border}` }}>
-                    <td style={{ padding: 8, whiteSpace: "nowrap" }}>{timeAgo(Number(l.created_at))}</td>
-                    <td style={{ padding: 8 }}><b>{l.name}</b><div style={{ fontSize: 11.5, color: T.sub }}>{l.company}</div>{l.message && <div style={{ fontSize: 11.5, color: T.sub, maxWidth: 220 }}>"{l.message}"</div>}</td>
-                    <td style={{ padding: 8 }}>{l.phone}<div style={{ fontSize: 11.5, color: T.sub }}>{l.email}</div></td>
-                    <td style={{ padding: 8 }}>{l.country ? <>{flag(l.country)} {[l.city, cname(l.country)].filter(Boolean).join(", ")}</> : <span style={{ color: T.sub }}>-</span>}</td>
-                    <td style={{ padding: 8 }}>{l.label || l.source || l.slug || "(no label)"}</td>
-                    <td style={{ padding: 8 }}><b>{Number(l.device_opens) || 0}×</b></td>
-                    <td style={{ padding: 8 }}><select value={l.status} style={{ ...inputStyle, width: "auto", padding: "4px 6px" }} onChange={async (e) => { await http.put(`/api/admin/marketing/leads/${l.id}`, { status: e.target.value }); reloadLeads(); }}>
-                      {["new", "contacted", "demo booked", "converted", "lost", "unsubscribed"].map((s) => <option key={s}>{s}</option>)}</select></td>
-                    <td style={{ padding: 8, whiteSpace: "nowrap" }}>
-                      {l.phone && <a href={`https://wa.me/${String(l.phone).replace(/\D/g, "")}?text=${encodeURIComponent(`Hi ${l.name}, thanks for your interest in SAFE_Links. When is a good time for a quick demo?`)}`} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>WhatsApp</a>}
-                      {l.phone && <a href={`tel:${l.phone}`} style={{ marginRight: 8 }}>Call</a>}
-                      {l.email && <a href={`mailto:${l.email}?subject=SAFE_Links demo`}>Email</a>}
-                    </td>
-                  </tr>))}</tbody></table></div>)}
+            {(() => {
+              const all = leads.data?.leads || [];
+              const place = (l) => l.region || l.city || "";
+              const regions = [...new Set(all.map(place).filter(Boolean))].sort();
+              const q = lf.q.trim().toLowerCase();
+              const rows = all.filter((l) => (!lf.region || (lf.region === "-" ? !place(l) : place(l) === lf.region))
+                && (!lf.wa || (lf.wa === "unknown" ? !l.whatsapp : l.whatsapp === lf.wa))
+                && (!q || [l.name, l.phone, l.email, l.company, l.kind, l.source].some((x) => String(x || "").toLowerCase().includes(q))));
+              const setWa = async (l, v) => { try { await http.put(`/api/admin/marketing/leads/${l.id}/whatsapp`, { whatsapp: v }); reloadLeads(); } catch (e) { showToast(e.message, "error"); } };
+              return (<>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+                  <input style={{ ...inputStyle, maxWidth: 240 }} placeholder="Search name, phone, email, list" value={lf.q} onChange={(e) => setLf({ ...lf, q: e.target.value })} />
+                  <select style={{ ...inputStyle, width: "auto" }} value={lf.region} onChange={(e) => setLf({ ...lf, region: e.target.value })}>
+                    <option value="">All places</option><option value="-">Place not known</option>
+                    {regions.map((r) => <option key={r}>{r}</option>)}</select>
+                  <select style={{ ...inputStyle, width: "auto" }} value={lf.wa} onChange={(e) => setLf({ ...lf, wa: e.target.value })}>
+                    <option value="">WhatsApp: any</option><option value="yes">On WhatsApp</option><option value="no">Not on WhatsApp</option><option value="unknown">Not checked yet</option></select>
+                  <span style={{ fontSize: 12.5, color: T.sub, alignSelf: "center" }}>Showing {rows.length} of {all.length}</span>
+                </div>
+                {rows.length === 0 ? <EmptyRow text={all.length ? "No leads match these filters" : "No leads yet"} /> : (
+                <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead><tr style={{ textAlign: "left", color: T.sub }}>{["Added", "Name", "Contact", "Where", "WhatsApp", "List / link", "Status", ""].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
+                  <tbody>{rows.slice(0, 500).map((l) => (
+                    <tr key={l.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                      <td style={{ padding: 8, whiteSpace: "nowrap" }}>{timeAgo(Number(l.created_at))}</td>
+                      <td style={{ padding: 8 }}><b>{l.name || <span style={{ color: T.sub, fontWeight: 400 }}>(no name)</span>}</b><div style={{ fontSize: 11.5, color: T.sub }}>{[l.kind, l.company].filter(Boolean).join(" · ")}</div>{l.message && <div style={{ fontSize: 11.5, color: T.sub, maxWidth: 220 }}>"{l.message}"</div>}</td>
+                      <td style={{ padding: 8 }}>{l.phone}<div style={{ fontSize: 11.5, color: T.sub }}>{l.email}</div></td>
+                      <td style={{ padding: 8 }}>{place(l) || l.country ? <>{l.country && flag(l.country)} {[place(l), l.country && cname(l.country)].filter(Boolean).join(", ")}</> : <span style={{ color: T.sub }}>-</span>}</td>
+                      <td style={{ padding: 8, whiteSpace: "nowrap" }}>
+                        {!l.phone ? <span style={{ color: T.sub }}>-</span> : l.whatsapp === "yes" ? <Badge tone={T.success}>On WhatsApp</Badge> : l.whatsapp === "no" ? <Badge tone={T.danger}>Not on WhatsApp</Badge> : <span style={{ fontSize: 12, color: T.sub }}>Not checked</span>}
+                        {l.phone && <div style={{ fontSize: 11.5, marginTop: 3 }}>
+                          <a href={`https://wa.me/${String(l.phone).replace(/\D/g, "")}`} target="_blank" rel="noreferrer">Check</a>
+                          {l.whatsapp !== "yes" && <> · <a href="#" onClick={(e) => { e.preventDefault(); setWa(l, "yes"); }}>Yes</a></>}
+                          {l.whatsapp !== "no" && <> · <a href="#" onClick={(e) => { e.preventDefault(); setWa(l, "no"); }}>No</a></>}
+                        </div>}
+                      </td>
+                      <td style={{ padding: 8 }}>{l.label || l.source || l.slug || "(demo form)"}</td>
+                      <td style={{ padding: 8 }}><select value={l.status} style={{ ...inputStyle, width: "auto", padding: "4px 6px" }} onChange={async (e) => { await http.put(`/api/admin/marketing/leads/${l.id}`, { status: e.target.value }); reloadLeads(); }}>
+                        {["new", "contacted", "replied", "demo booked", "converted", "lost", "unsubscribed"].map((st) => <option key={st}>{st}</option>)}</select></td>
+                      <td style={{ padding: 8, whiteSpace: "nowrap" }}>
+                        {l.phone && <a href={`https://wa.me/${String(l.phone).replace(/\D/g, "")}?text=${encodeURIComponent(`Hi${l.name ? " " + l.name : ""}, this is SafeLinks. We help you sell WiFi by the hour, day or month with automatic payments. Can I show you a 2-minute demo?`)}`} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>Message</a>}
+                        {l.phone && <a href={`tel:${l.phone}`} style={{ marginRight: 8 }}>Call</a>}
+                        {l.email && <a href={`mailto:${l.email}?subject=SafeLinks`}>Email</a>}
+                      </td>
+                    </tr>))}</tbody></table>
+                  {rows.length > 500 && <div style={{ fontSize: 12, color: T.sub, marginTop: 8 }}>Showing the first 500. Use the filters or download the CSV for all.</div>}
+                </div>)}
+              </>);
+            })()}
           </Panel>
           <MessageLeads showToast={showToast} onSent={reloadLeads} />
         </>)}
