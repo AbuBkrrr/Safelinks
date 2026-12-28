@@ -35,6 +35,8 @@ set_kv SUPER_ADMIN_EMAIL "$SAE"
 set_kv SUPER_ADMIN_PASSWORD "$SAP"
 read -rsp "Paystack secret key (Enter to skip): " PSK; echo
 [ -n "$PSK" ] && set_kv PAYSTACK_SECRET_KEY "$PSK"
+read -rsp "NigeriaSMS API token (Enter to skip): " NST; echo
+[ -n "$NST" ] && set_kv NIGERIASMS_API_TOKEN "$NST"
 read -rsp "Termii API key (Enter to skip): " TK; echo
 [ -n "$TK" ] && set_kv TERMII_API_KEY "$TK"
 

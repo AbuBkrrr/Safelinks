@@ -15,14 +15,16 @@ hosting, SAFE_Links runs on your VPS: `bash deploy/vps-setup-env.sh` once, then 
 | `PUBLIC_API_URL` | yes | Public backend URL routers download their setup from, e.g. `https://api.safelinks.name.ng` |
 | `PAYSTACK_SECRET_KEY` | yes (NG) | Card, USSD and Instant Transfer payments; reseller payouts |
 | `PLATFORM_FEE_PCT` | no (5) | Your cut of every customer payment when a reseller has payouts on |
-| `TERMII_API_KEY` | recommended | Sends SMS/WhatsApp: reminders, OTP, receipts, alerts, broadcasts |
+| `NIGERIASMS_API_TOKEN` | recommended | Sends SMS through NigeriaSMS (nigeriasms.net); used before Termii |
+| `NIGERIASMS_SENDER_ID` | no | Approved sender name (default `SAFELINKS`) |
+| `TERMII_API_KEY` | optional | Sends SMS/WhatsApp: reminders, OTP, receipts, alerts, broadcasts |
 | `TERMII_SENDER_ID` | no | Approved sender name (default `SafeLinks`) |
 | `TERMII_CHANNEL` | no | `generic`, `dnd` or `whatsapp` |
 | `BUSINESS_TZ_OFFSET` / `BUSINESS_TZ` | no | Default `1` / `Africa/Lagos`: happy hour, daily summary, receipts |
 | `DAILY_SUMMARY_HOUR` | no | Hour (local) of the reseller's earnings message, default 21 |
 | `DOWNLOADS_BASE` | no | Where `/downloads/*` redirects; defaults to this repo's latest GitHub release |
 
-Without `TERMII_API_KEY` messages are not delivered but are still recorded in
+Without `NIGERIASMS_API_TOKEN` or `TERMII_API_KEY` messages are not delivered but are still recorded in
 each reseller's **Growth → Messages** outbox.
 
 ## 2. Paystack
