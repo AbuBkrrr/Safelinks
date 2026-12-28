@@ -104,10 +104,10 @@ function Payouts({ notify }) {
     setBusy(false);
   }
   return (
-    <Panel title="Automatic same-day payouts">
+    <Panel title="Automatic payouts to your bank">
       <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6, marginBottom: 12 }}>
-        Every card and transfer payment from your customers is split by Paystack: your share goes straight to your bank,
-        {` ${d.platformFeePct ?? 5}%`} platform fee is kept. No confirming transfers, no chasing payments.
+        Every card and transfer payment from your customers is split by Paystack: your share is paid to your bank
+        automatically the next business day, and the{` ${d.platformFeePct ?? 5}%`} platform fee is kept. No confirming transfers, no chasing payments.
       </div>
       {d.paystack_subaccount ? (
         <div style={{ background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: 12, marginBottom: 12, fontSize: 13 }}>
