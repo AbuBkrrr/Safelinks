@@ -94,6 +94,8 @@ export function registerGrowthRoutes(router) {
     const bankCode = String(body?.bankCode || "").trim(), acct = String(body?.accountNumber || "").replace(/\D/g, "");
     if (!bankCode || acct.length !== 10) return json(res, 400, { error: "Choose your bank and enter the 10-digit account number" });
     const r = await db.prepare("SELECT company_name, paystack_subaccount FROM resellers WHERE id = ?").get(rid);
+    const taken = await db.prepare("SELECT id FROM resellers WHERE payout_bank_code = ? AND payout_account_number = ? AND id <> ?").get(bankCode, acct, rid);
+    if (taken) return json(res, 409, { error: "This bank account is already used by another SafeLinks account. Each account needs its own." });
     try {
       const accountName = await paystack.resolveAccount(acct, bankCode);
       const { resellerFeePct } = await import("../fees.js");

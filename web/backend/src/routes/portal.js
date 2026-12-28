@@ -89,7 +89,7 @@ export function registerPortalRoutes(router) {
   // GET /api/portal/:resellerId/info — branding + where to pay
   router.get("/api/portal/:resellerId/info", async (req, res, { params }) => {
     const r = await db.prepare(`
-      SELECT company_name, ssid, portal_title, color, currency, language, bank_name, bank_account_name, bank_account_number, ussd_code,
+      SELECT company_name, ssid, portal_title, color, currency, language, bank_name, bank_account_name, bank_account_number, ussd_code, paystack_subaccount,
              contact_email, contact_whatsapp,
              logo_url, favicon_url, welcome_message, support_phone, terms_url, privacy_url, background_image_url,
              trial_enabled, trial_minutes, happy_hour_start, happy_hour_end, happy_hour_pct, referral_reward_minutes
@@ -113,8 +113,9 @@ export function registerPortalRoutes(router) {
       privacy_url: r.privacy_url, privacyUrl: r.privacy_url,
       background_image_url: r.background_image_url, backgroundImageUrl: r.background_image_url,
       // Instant (gateway) payments available to this portal.
-      gateways: listEnabledProviders(),
-      instantTransfer: paystack.isEnabled() && String(r.currency || "NGN").toUpperCase() === "NGN",
+      // With Paystack on, online payment needs the reseller's own subaccount.
+      gateways: paystack.isEnabled() && !r.paystack_subaccount ? [] : listEnabledProviders(),
+      instantTransfer: paystack.isEnabled() && !!r.paystack_subaccount && String(r.currency || "NGN").toUpperCase() === "NGN",
       serviceAvailable: (await resellerStanding(params.resellerId)).ok,
       trialMinutes: Number(r.trial_enabled) ? Number(r.trial_minutes || 0) : 0,
       happyHour: Number(r.happy_hour_pct) > 0 && r.happy_hour_start != null ? { start: r.happy_hour_start, end: r.happy_hour_end, pct: Number(r.happy_hour_pct) } : null,
@@ -336,6 +337,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const rrow = await db.prepare("SELECT currency, paystack_subaccount FROM resellers WHERE id=?").get(resellerId);
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
     if (String(rrow.currency || "NGN").toUpperCase() !== "NGN") return json(res, 400, { error: "Instant transfer is only available in NGN" });
+    if (paystack.isEnabled() && !rrow.paystack_subaccount) return json(res, 400, { error: "Online payment isn't set up for this WiFi yet. Ask the owner for a voucher." });
     const ck = await prepareCheckout(resellerId, body || {}, "Instant Transfer");
     await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });
@@ -391,6 +393,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const resellerId = params.resellerId;
     const rrow = await db.prepare("SELECT currency, paystack_subaccount FROM resellers WHERE id=?").get(resellerId);
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
+    if (paystack.isEnabled() && !rrow.paystack_subaccount) return json(res, 400, { error: "Online payment isn't set up for this WiFi yet. Ask the owner for a voucher." });
     const ck = await prepareCheckout(resellerId, body || {}, "Card");
     await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });

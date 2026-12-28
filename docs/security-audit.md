@@ -25,6 +25,10 @@ Tested on the local copy (backend + Postgres + virtual MikroTik CHR 7.25 + a tes
 | 19 | Open a new account to walk away from unpaid fees | Reseller | Just sign up again | Each account must verify a WhatsApp number and email by code; a verified number or email can only belong to one account |
 | 20 | Printed voucher used and logged out before the router reports it | Reseller | Never counted | Router reports every used login every 10 minutes |
 | 18 | Forge a login token if JWT_SECRET is missing | Anyone | Public default secret | Random secret in production |
+| 21 | Pay ₦1 for any reseller's top subscription plan | Anyone | Subscription payment took the price, plan and reseller from the browser, with no login | Login required; price and plan worked out on the server; activates only the logged-in reseller |
+| 22 | Buy a WiFi plan for ₦1 through the general payment endpoint, money skipping the reseller | Anyone | Same endpoint accepted customer "voucher" payments | Closed; customers pay only through the WiFi page, priced on the server and split through the reseller's subaccount |
+| 23 | Customer money landing in SafeLinks' account | Reseller without a payout account | Online payments ran without a subaccount | A payout bank account (Paystack subaccount) is a required verification step; without one the WiFi page offers vouchers only |
+| 24 | New account with the same bank account to dodge fees | Reseller | Just sign up again | A payout bank account can belong to one SafeLinks account only |
 
 Earlier this session: admin plan editing and the live router list had no login check (fixed).
 

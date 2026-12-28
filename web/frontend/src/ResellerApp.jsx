@@ -1333,10 +1333,10 @@ export default function ResellerApp({ session, onExit, notify }) {
                           email={session?.user?.email}
                           customerName={session?.user?.companyName}
                           metadata={{ user_id: session?.user?.id, plan_id: chosenPlanId }}
-                          label={`?? Pay ${formatMoney(chosenPlanPrice, platformCurrency)} instantly`}
+                          label={`Pay ${formatMoney(chosenPlanPrice, platformCurrency)} instantly`}
                           onError={(msg) => notify(msg)}
                         />
-                        <div style={{ margin: "24px 0", textAlign: "center", fontSize: 12, color: T.sub }}>� or pay by bank transfer �</div>
+                        <div style={{ margin: "24px 0", textAlign: "center", fontSize: 12, color: T.sub }}>— or pay by bank transfer —</div>
                       </>
                     )}
                     <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Submit your license renewal transfer</div>
@@ -1659,14 +1659,47 @@ function VerifyAccount({ notify }) {
   return (
     <Panel title="Verify your account to continue">
       <div style={{ fontSize: 13.5, color: T.ink, lineHeight: 1.6, marginBottom: 12 }}>
-        Confirm your WhatsApp number and email. Each can be used by one SafeLinks account only. Until then you can look around but not make changes.
+        Confirm your WhatsApp number and email, and add the bank account your customers' payments go to. Each can be used by one SafeLinks account only. Until then you can look around but not make changes.
       </div>
       <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
         {d.phoneRequired && <VerifyStep channel="phone" label="WhatsApp number" done={d.phoneVerified} initial={d.phone} notify={notify} onDone={v.refetch} />}
         {d.emailRequired && <VerifyStep channel="email" label="Email" done={d.emailVerified} initial={d.email} notify={notify} onDone={v.refetch} />}
+        {d.payoutRequired && <PayoutStep done={d.payoutDone} accountName={d.payoutAccountName} notify={notify} onDone={v.refetch} />}
       </div>
       {!needPhone && !needEmail ? null : null}
     </Panel>
+  );
+}
+
+function PayoutStep({ done, accountName, notify, onDone }) {
+  const [banks, setBanks] = useState(null);
+  const [bankCode, setBankCode] = useState("");
+  const [acct, setAcct] = useState("");
+  const [busy, setBusy] = useState(false);
+  const box = { border: `1px solid ${done ? T.success : T.border}`, borderRadius: 10, padding: 14, background: done ? `${T.success}10` : "#fff" };
+  useEffect(() => { if (!done) http.get("/api/reseller/payout/banks").then((r) => setBanks(r.banks || [])).catch((e) => { setBanks([]); notify(e.message); }); }, [done]);
+  if (done) return <div style={box}><b>Bank account for payouts</b><div style={{ marginTop: 6, color: T.success, fontWeight: 600 }}>✓ Added{accountName ? ` · ${accountName}` : ""}</div></div>;
+  const save = async () => {
+    setBusy(true);
+    try { const r = await http.post("/api/reseller/payout", { bankCode, accountNumber: acct }); notify(`Payouts go to ${r.accountName || "your account"}`); onDone(); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  return (
+    <div style={box}>
+      <b>Bank account for payouts</b>
+      <div style={{ fontSize: 12.5, color: T.sub, marginTop: 4 }}>Your share of every online payment is sent here automatically the next business day.</div>
+      <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+        <select style={inputStyle} value={bankCode} onChange={(e) => setBankCode(e.target.value)}>
+          <option value="">{banks === null ? "Loading banks…" : "Choose your bank"}</option>
+          {(banks || []).map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
+        </select>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input style={{ ...inputStyle, flex: 1 }} value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="10-digit account number" inputMode="numeric" />
+          <Btn size="sm" disabled={busy || !bankCode || acct.length !== 10} onClick={save}>Save</Btn>
+        </div>
+      </div>
+    </div>
   );
 }
 

@@ -1,3 +1,4 @@
+import * as paystack from "../payments/paystack.js";
 // Reseller identity: a WhatsApp number and an email, each confirmed with a
 // one-time code and each usable by ONE SafeLinks account. This makes opening
 // a fresh account to walk away from unpaid pay-as-you-go fees much harder.
@@ -14,17 +15,22 @@ const hash = (rid, code) => crypto.createHash("sha256").update(`${rid}:${code}`)
 
 /** What this reseller still has to verify (only checks we can deliver). */
 export async function verificationState(resellerId) {
-  const r = await db.prepare("SELECT email, email_verified, phone, phone_verified, verified_phone FROM resellers WHERE id = ?").get(resellerId);
+  const r = await db.prepare("SELECT email, email_verified, phone, phone_verified, verified_phone, paystack_subaccount, payout_account_name FROM resellers WHERE id = ?").get(resellerId);
   if (!r) return null;
   const phoneRequired = whatsappConfigured();
   const emailRequired = emailConfigured();
   const emailOk = !!r.email_verified;
   const phoneOk = !!r.phone_verified && !!r.verified_phone;
+  // Every reseller's customer payments split through their own Paystack
+  // subaccount, so a payout bank account is required once Paystack is on.
+  const payoutRequired = paystack.isEnabled();
+  const payoutOk = !!r.paystack_subaccount;
   return {
     email: r.email, phone: r.verified_phone || r.phone || "",
     emailVerified: emailOk, phoneVerified: phoneOk,
     emailRequired, phoneRequired,
-    complete: (emailOk || !emailRequired) && (phoneOk || !phoneRequired),
+    payoutRequired, payoutDone: payoutOk, payoutAccountName: r.payout_account_name || null,
+    complete: (emailOk || !emailRequired) && (phoneOk || !phoneRequired) && (payoutOk || !payoutRequired),
   };
 }
 

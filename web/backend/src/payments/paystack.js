@@ -161,7 +161,9 @@ export async function setSubaccountPercent(code, percent) {
 }
 
 export async function upsertSubaccount({ existingCode, businessName, bankCode, accountNumber, platformPercent }) {
-  const payload = { business_name: businessName, settlement_bank: bankCode, account_number: accountNumber, percentage_charge: platformPercent };
+  // settlement_schedule "auto": Paystack pays the subaccount's share to the
+  // reseller's bank automatically on the next business day (T+1).
+  const payload = { business_name: businessName, settlement_bank: bankCode, account_number: accountNumber, percentage_charge: platformPercent, settlement_schedule: "auto" };
   const { status, body } = existingCode
     ? await paystackRequest("PUT", `/subaccount/${encodeURIComponent(existingCode)}`, payload)
     : await paystackRequest("POST", "/subaccount", payload);

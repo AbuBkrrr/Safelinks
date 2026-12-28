@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { db, id } from "../db.js";
 import { json } from "../http.js";
 import { rateLimitByIp } from "../rateLimit.js";
+import { authenticate } from "../auth.js";
 import {
   initiatePayment as initiateProviderPayment,
   verifyPayment as verifyProviderPayment,
@@ -153,49 +154,51 @@ export function registerPaymentRoutes(router) {
   router.post("/api/payments/initiate", async (req, res, { body }) => {
     if (await rateLimitByIp(req, res, "payment-init", { max: 30, windowMs: 15 * 60000 })) return;
 
-    const { provider, purpose, amountMajor, currency, email, reference: suppliedRef, metadata, paymentOptions } = body || {};
-    if (!provider || !purpose || !amountMajor) {
-      return json(res, 400, { error: "provider, purpose, amountMajor are required" });
+    const { provider, purpose, currency, paymentOptions } = body || {};
+    const metadata = body?.metadata || {};
+    if (!provider || !purpose) return json(res, 400, { error: "provider and purpose are required" });
+    // Customers pay through their WiFi page (portal checkouts), which price on
+    // the server and split through the reseller's subaccount. This endpoint
+    // only takes a reseller's own SafeLinks subscription.
+    if (purpose !== "license") return json(res, 410, { error: "Customers pay through the WiFi page" });
+    const a = authenticate(req, "reseller");
+    if (!a.ok) return json(res, a.status, { error: a.error });
+    const rid = a.user.resellerId || a.user.sub;
+    if (!listEnabledProviders().includes(provider)) return json(res, 400, { error: `Provider not enabled: ${provider}` });
+    const reseller = await db.prepare("SELECT id, email, company_name, currency FROM resellers WHERE id = ?").get(rid);
+    if (!reseller) return json(res, 404, { error: "Reseller not found" });
+    const planId = String(metadata.plan_id || body?.planId || "");
+    const plan = await db.prepare("SELECT id, name, price FROM platform_plans WHERE id = ?").get(planId);
+    if (!plan) return json(res, 404, { error: "Plan not found" });
+    const settings = await db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get();
+    const platformCurrency = settings?.platform_currency || "USD";
+    let usedCurrency = String(currency || platformCurrency).toUpperCase();
+    let row = await db.prepare("SELECT price FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1").get(plan.id, usedCurrency);
+    if (!row) {
+      usedCurrency = platformCurrency;
+      row = await db.prepare("SELECT price FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1").get(plan.id, platformCurrency);
     }
-    if (!["voucher", "license"].includes(purpose)) {
-      return json(res, 400, { error: "purpose must be 'voucher' or 'license'" });
-    }
-
-    const reference = suppliedRef || makeReference(purpose === "license" ? "LIC" : "VOU");
+    const amountMajor = row ? Number(row.price) : Number(plan.price);
+    if (!(amountMajor > 0)) return json(res, 400, { error: "This plan has no price to pay" });
+    const email = reseller.email;
+    const reference = makeReference("LIC");
     const callbackUrl = `${process.env.APP_URL || "https://safelinks.com.ng"}/payment-callback`;
 
-    // Pre-create a pending payment row so webhooks can match it.
     await db.prepare(
       `INSERT INTO payments (id,user_type,user_id,reseller_id,amount,method,status,reference,currency,
                               customer_name,customer_email,customer_phone,plan_id,router_id,time,note)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-    ).run(
-      id("p"),
-      purpose === "license" ? "reseller" : "end_user",
-      metadata?.user_id || null,
-      metadata?.reseller_id || null,
-      Number(amountMajor),
-      `online:${provider}`,
-      "pending",
-      reference,
-      currency || "NGN",
-      metadata?.customer_name || null,
-      email || null,
-      metadata?.customer_phone || null,
-      metadata?.plan_id || null,
-      metadata?.router_id || null,
-      Date.now(),
-      null
-    );
+    ).run(id("p"), "reseller", rid, rid, amountMajor, `online:${provider}`, "pending", reference, usedCurrency,
+      reseller.company_name || null, email || null, null, plan.id, null, Date.now(), "license");
 
     try {
       const init = await initiateProviderPayment(provider, {
         amountMajor,
-        currency,
+        currency: usedCurrency,
         email,
         reference,
         callbackUrl,
-        metadata: { ...metadata, purpose },
+        metadata: { reseller_id: rid, plan_id: plan.id, purpose: "license" },
               paymentOptions,
       });
       json(res, 200, {
@@ -203,6 +206,8 @@ export function registerPaymentRoutes(router) {
         provider,
         reference: init.reference,
         authorizationUrl: init.authorizationUrl,
+        amount: amountMajor,
+        currency: usedCurrency,
       });
     } catch (err) {
       json(res, 400, { error: err.message || "Payment initiation failed" });

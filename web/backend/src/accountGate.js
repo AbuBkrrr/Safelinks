@@ -27,6 +27,7 @@ const RESELLER_ALLOWED = [
 const VERIFY_ALLOWED = [
   /^\/api\/reseller\/verify\//, /^\/api\/reseller\/notifications/, /^\/api\/reseller\/support/,
   /^\/api\/reseller\/fees/, /^\/api\/payments\//, /^\/api\/reseller\/upload-receipt$/,
+  /^\/api\/reseller\/payout(\/banks)?$/,
 ];
 // Portal actions that start a NEW sale.
 const PORTAL_SALE = /^\/api\/portal\/([^/]+)\/(transfer-checkout|card-checkout|trial|redeem|signup|me\/buy)$/;
@@ -41,7 +42,7 @@ export async function accountGate(req, res, pathname) {
       const { verificationState } = await import("./routes/verify.js");
       const v = await verificationState(p.resellerId || p.sub);
       if (v && !v.complete) {
-        json(res, 403, { error: "Verify your WhatsApp number and email first (top of your dashboard).", code: "verify_required" });
+        json(res, 403, { error: "Finish verifying your account first (top of your dashboard): WhatsApp number, email and payout bank account.", code: "verify_required" });
         return true;
       }
     }
