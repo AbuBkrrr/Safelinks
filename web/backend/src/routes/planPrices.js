@@ -185,3 +185,13 @@ export function registerPublicPlansRoutes(router) {
     });
   });
 }
+// What a platform plan costs in the platform currency (the one resellers
+// pay Super Admin in). Prices set per currency on the Platform plans page
+// win; platform_plans.price is only the fallback for a plan with none.
+export async function platformPlanPrice(plan) {
+  const settings = await db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get();
+  const currency = settings?.platform_currency || "USD";
+  if (!plan) return { price: 0, currency };
+  const row = await db.prepare("SELECT price FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1").get(plan.id, currency);
+  return { price: row ? Number(row.price) : Number(plan.price) || 0, currency };
+}

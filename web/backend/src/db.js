@@ -238,6 +238,9 @@ export async function migrate() {
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS max_vouchers INTEGER DEFAULT 200;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS bandwidth_cap_mbps INTEGER DEFAULT 50;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS features JSONB DEFAULT '{}'::jsonb;
+    -- Super Admin edits max_devices; the router setup reads
+    -- max_devices_per_client. Keep them the same.
+    UPDATE platform_plans SET max_devices_per_client = max_devices WHERE max_devices IS NOT NULL AND max_devices_per_client IS DISTINCT FROM max_devices;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS subaccount_pct REAL;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;

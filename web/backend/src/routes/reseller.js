@@ -1,5 +1,6 @@
 import { queueVoucherOnRouters, userPayload } from "../routerCommands.js";
 import { planDurationMs } from "../planDuration.js";
+import { platformPlanPrice } from "./planPrices.js";
 import { db, id, genCode } from "../db.js";
 import { json } from "../http.js";
 import { authenticate, hashPassword } from "../auth.js";
@@ -717,7 +718,12 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   // --- Platform plan catalog (read-only — what Super Admin charges) ---
   router.get("/api/reseller/platform-plans", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
-    const plans = await db.prepare("SELECT * FROM platform_plans").all();
+    const plans = await db.prepare("SELECT * FROM platform_plans ORDER BY id").all();
+    // Same price and device limit Super Admin sees and sets.
+    for (const p of plans) {
+      p.price = (await platformPlanPrice(p)).price;
+      p.max_devices_per_client = p.max_devices ?? p.max_devices_per_client;
+    }
     json(res, 200, { plans });
   });
 
@@ -737,7 +743,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       JOIN vouchers v ON v.id = pay.user_id AND pay.user_type = 'voucher'
       WHERE v.reseller_id = ? ORDER BY pay.time DESC
     `).all(resellerId);
-    json(res, 200, { monthlyRevenue: revenue, licenseFee: platformPlan.price, netProfit: revenue - platformPlan.price, payments });
+    const licenseFee = (await platformPlanPrice(platformPlan)).price;
+    json(res, 200, { monthlyRevenue: revenue, licenseFee, netProfit: revenue - licenseFee, payments });
   });
 
   // --- Platform bank info (where to send the license fee transfer) ---
@@ -774,13 +781,13 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const now = Date.now();
     const reqId = id("lp");
     await db.prepare("INSERT INTO license_payment_requests (id,reseller_id,plan_id,amount,method,reference,status,time,receipt_url) VALUES (?,?,?,?,?,?,?,?,?)")
-      .run(reqId, resellerId, planId, plan.price, method || "Bank Transfer", reference, "pending", now, receiptUrl || null);
+      .run(reqId, resellerId, planId, (await platformPlanPrice(plan)).price, method || "Bank Transfer", reference, "pending", now, receiptUrl || null);
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     const settings = await db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get();
     const platformCurrency = settings?.platform_currency || "USD";
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "License payment confirmation needed",
-        `${reseller.company_name} submitted a transfer for the ${plan.name} plan (${plan.price} ${platformCurrency}) — ref: ${reference}.`, now, 0, "license");
+        `${reseller.company_name} submitted a transfer for the ${plan.name} plan (${(await platformPlanPrice(plan)).price} ${platformCurrency}) — ref: ${reference}.`, now, 0, "license");
     json(res, 202, { ok: true, status: "pending", requestId: reqId });
   });
 
@@ -913,7 +920,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       .run(keyRow.plan_id, newExpiry, resellerId);
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
-      .run(id("pay"), "reseller", resellerId, plan?.price ?? 0, "Product Key", "completed", now, `Key activation (${keyRow.batch_label || "no batch"})`);
+      .run(id("pay"), "reseller", resellerId, (await platformPlanPrice(plan)).price, "Product Key", "completed", now, `Key activation (${keyRow.batch_label || "no batch"})`);
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "License activated via product key",
         `${reseller.company_name} activated the ${plan?.name || "plan"} using a product key from batch "${keyRow.batch_label || "unlabeled"}".`, now, 0, "resellers");

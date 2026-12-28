@@ -81,6 +81,7 @@ export function registerSuperAdminRoutes(router) {
         name = COALESCE(?, name),
         description = COALESCE(?, description),
             max_devices = COALESCE(?, max_devices),
+        max_devices_per_client = COALESCE(?, max_devices_per_client),
         max_clients = COALESCE(?, max_clients),
         max_routers = COALESCE(?, max_routers),
         max_vouchers = COALESCE(?, max_vouchers),
@@ -92,6 +93,7 @@ export function registerSuperAdminRoutes(router) {
         min_fee_day = COALESCE(?, min_fee_day)
         WHERE id = ?`).run(
         b.name || null, b.description || null,
+        b.maxDevices == null ? null : Number(b.maxDevices),
         b.maxDevices == null ? null : Number(b.maxDevices),
         b.maxClients == null ? null : Number(b.maxClients),
         b.maxRouters == null ? null : Number(b.maxRouters),
@@ -113,11 +115,11 @@ export function registerSuperAdminRoutes(router) {
     const b = body || {};
     if (!b.id || !b.name) return json(res, 400, { error: "id and name required" });
     if (await db.prepare("SELECT 1 FROM platform_plans WHERE id = ?").get(b.id)) return json(res, 409, { error: "A plan with that id already exists" });
-    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct, min_fee_voucher, min_fee_day)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_devices_per_client, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct, min_fee_voucher, min_fee_day)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       b.id, b.name, b.description || "",
       Number(b.price ?? b.monthlyPriceNgn ?? 0),
-      Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
+      Number(b.maxDevices || 5), Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
       Number(b.maxVouchers || 200), Number(b.bandwidthCapMbps || 50),
       JSON.stringify(b.features || {}),
       billingType(b.billingType) || "fixed", feePct(b.feePct) ?? 0, minFee(b.minFeeVoucher) ?? 2, minFee(b.minFeeDay) ?? 5);
