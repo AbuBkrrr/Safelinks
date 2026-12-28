@@ -176,7 +176,7 @@ export default function SpeedTest() {
         <div style={{ background: "rgba(102,126,234,.08)", border: `1px solid rgba(102,126,234,.25)`, borderRadius: 14, padding: "14px 16px", textAlign: "left", display: "flex", gap: 12, alignItems: "flex-start", marginBottom: 18 }}>
           <Users size={22} color={S} style={{ flexShrink: 0, marginTop: 2 }} />
           <div style={{ fontSize: 15, lineHeight: 1.55 }}>
-            This connection could serve about <b>{users} {users === 1 ? "person" : "people"}</b> browsing and chatting at the same time on a SafeLinks hotspot
+            This connection could serve {users < 5 ? <b>a few people</b> : <>about <b>{users} people</b></>} browsing and chatting at the same time on a SafeLinks hotspot
             {users >= 5 ? " — enough to start selling WiFi." : ". A faster plan from your provider would let you serve more customers."}
           </div>
         </div>)}
