@@ -3,7 +3,67 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SAFE_Links</title>
+    <title>SafeLinks · Start your own WiFi business</title>
+    <meta name="description" content="SafeLinks turns your internet connection into a paid WiFi hotspot. Customers pay by card, transfer or voucher; your share goes to your bank; access stops on time. Set up in minutes, no technical skills needed." />
+    <link rel="canonical" href="https://safelinks.com.ng/" />
+
+    <!-- Browser tab icon (round SafeLinks logo) -->
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icons/favicon-32.png" type="image/png" sizes="32x32" />
+
+    <!-- Preview card when the link is shared (WhatsApp, Facebook, X, LinkedIn) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SafeLinks" />
+    <meta property="og:url" content="https://safelinks.com.ng/" />
+    <meta property="og:title" content="SafeLinks · Start your own WiFi business" />
+    <meta property="og:description" content="Turn your internet into a WiFi business that runs itself. Customers pay online, you get paid to your bank, access stops on time." />
+    <meta property="og:image" content="https://safelinks.com.ng/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_NG" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="SafeLinks · Start your own WiFi business" />
+    <meta name="twitter:description" content="Turn your internet into a WiFi business that runs itself." />
+    <meta name="twitter:image" content="https://safelinks.com.ng/og-image.jpg" />
+
+    <!-- Business details Google reads (name, logo, contact) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://safelinks.com.ng/#org",
+          "name": "SafeLinks",
+          "url": "https://safelinks.com.ng/",
+          "logo": "https://safelinks.com.ng/icons/icon-512.png",
+          "image": "https://safelinks.com.ng/og-image.jpg",
+          "email": "contact@safelinks.com.ng",
+          "telephone": "+2348032540215",
+          "address": { "@type": "PostalAddress", "addressCountry": "NG" },
+          "parentOrganization": { "@type": "Organization", "name": "A I Brains Ventures Ltd" },
+          "contactPoint": [{ "@type": "ContactPoint", "contactType": "customer support", "email": "contact@safelinks.com.ng", "telephone": "+2348032540215", "areaServed": "NG", "availableLanguage": ["English", "Hausa"] }]
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://safelinks.com.ng/#website",
+          "url": "https://safelinks.com.ng/",
+          "name": "SafeLinks",
+          "publisher": { "@id": "https://safelinks.com.ng/#org" }
+        },
+        {
+          "@type": "SoftwareApplication",
+          "name": "SafeLinks",
+          "applicationCategory": "BusinessApplication",
+          "operatingSystem": "Web, Android, Windows",
+          "description": "Hotspot billing for WiFi businesses: captive portal, Paystack payments, vouchers and automatic cut-off for MikroTik routers.",
+          "url": "https://safelinks.com.ng/",
+          "publisher": { "@id": "https://safelinks.com.ng/#org" }
+        }
+      ]
+    }
+    </script>
 
     <!-- Installability: /install (reseller's router installer) and every
          other route (Super Admin / Reseller dashboards) are each installable
@@ -15,7 +75,7 @@
       (function () {
         var isInstaller = window.location.pathname.replace(/\/$/, "") === "/install";
         var manifest = isInstaller ? "/manifest-installer.webmanifest" : "/manifest-admin.webmanifest";
-        var icon = isInstaller ? "/icons/icon-installer-192.png" : "/icons/icon-192.png";
+        var icon = isInstaller ? "/icons/apple-touch-icon-installer.png" : "/icons/apple-touch-icon.png";
         var theme = isInstaller ? "#667eea" : "#764ba2";
         var title = isInstaller ? "SAFE_Links Installer" : "SAFE_Links Admin";
 

@@ -16,7 +16,7 @@ import { json } from "../http.js";
 import { authenticate } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
 import { sendMessage, normalizePhone, providerConfigured, whatsappMarketingConfigured, listWhatsAppTemplates, sendWhatsAppTemplate } from "../notify.js";
-import { sendEmail, emailConfigured } from "../email.js";
+import { sendEmail, emailConfigured, contactEmail } from "../email.js";
 
 const require = createRequire(import.meta.url);
 let geoip = null;
@@ -201,6 +201,11 @@ export function registerMarketingRoutes(router) {
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "lead", "New marketing lead", `${name}${g.city ? " · " + g.city : ""}${g.country ? ", " + g.country : ""} wants a demo.`, Date.now(), 0, "marketing");
     json(res, 201, { ok: true });
+    // A copy to the SafeLinks inbox (in the background; the notification above is the record).
+    sendEmail({ to: contactEmail(), noFallback: true, subject: `New demo request: ${name}`,
+      text: [`Name: ${name}`, email && `Email: ${email}`, phone && `Phone: ${phone}`, b.company && `Business: ${clean(b.company, 120)}`,
+        (g.city || g.country) && `Location: ${[g.city, g.country].filter(Boolean).join(", ")}`, b.message && `\n${clean(b.message, 1000)}`,
+        `\nSee all leads: Super Admin > Marketing > Leads`].filter(Boolean).join("\n") }).catch(() => {});
   });
 
   // ---- super admin -----------------------------------------------------

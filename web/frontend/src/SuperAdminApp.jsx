@@ -1148,7 +1148,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, maxWidth: 640 }}>
               <Field label="Contact email">
                 <input style={inputStyle} value={settings.contactEmail ?? settings.contact_email ?? ""}
-                  onChange={(e) => setSettingsForm({ ...settings, contactEmail: e.target.value })} placeholder="support@yourplatform.com" />
+                  onChange={(e) => setSettingsForm({ ...settings, contactEmail: e.target.value })} placeholder="contact@safelinks.com.ng" />
               </Field>
               <Field label="Contact WhatsApp number">
                 <input style={inputStyle} value={settings.contactWhatsapp ?? settings.contact_whatsapp ?? ""}

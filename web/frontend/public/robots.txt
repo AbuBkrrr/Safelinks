@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /portal/
+Disallow: /r/
+Sitemap: https://safelinks.com.ng/sitemap.xml

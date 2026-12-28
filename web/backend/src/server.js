@@ -75,7 +75,7 @@ const FRONTEND_TYPES = {
   ".css": "text/css; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json",
   ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
   ".webp": "image/webp", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
-  ".txt": "text/plain; charset=utf-8", ".map": "application/json", ".wasm": "application/wasm", ".mp3": "audio/mpeg",
+  ".txt": "text/plain; charset=utf-8", ".xml": "application/xml; charset=utf-8", ".map": "application/json", ".wasm": "application/wasm", ".mp3": "audio/mpeg",
 };
 async function serveFrontend(req, res, pathname) {
   let rel;
@@ -107,7 +107,7 @@ async function serveFrontend(req, res, pathname) {
   if (req.method === "HEAD") return res.end();
   createReadStream(file).pipe(res);
 }
-const COMPRESSIBLE = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".webmanifest", ".txt", ".map"]);
+const COMPRESSIBLE = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".webmanifest", ".txt", ".map", ".xml"]);
 function pickEncoding(accept = "") {
   if (/\bbr\b/.test(accept)) return "br";
   if (/\bgzip\b/.test(accept)) return "gzip";

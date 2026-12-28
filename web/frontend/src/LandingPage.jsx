@@ -375,7 +375,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
         <div className="sl-wrap" style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 16, borderTop: `1px solid ${T.border}`, paddingTop: 24 }}>
           <div>
             <b style={{ color: T.ink }}>SafeLinks</b> · A product of A I Brains Ventures
-            <div style={{ marginTop: 6 }}>📞 +234 803 254 0215 · ✉️ aibrainsventures@gmail.com</div>
+            <div style={{ marginTop: 6 }}>📞 <a href="tel:+2348032540215">+234 803 254 0215</a> · ✉️ <a href="mailto:contact@safelinks.com.ng" style={{ color: T.primary }}>contact@safelinks.com.ng</a></div>
           </div>
           <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
             <a href="/install">Router setup app</a>

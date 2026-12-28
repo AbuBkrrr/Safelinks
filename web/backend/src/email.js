@@ -33,6 +33,8 @@ export function emailConfigured() {
 }
 function defaultFrom() {
   if (process.env.SMTP_FROM) return process.env.SMTP_FROM;
+  // Mail servers reject a From address that isn't the logged-in mailbox.
+  if (/@/.test(process.env.SMTP_USER || "")) return `SafeLinks <${process.env.SMTP_USER}>`;
   let host = "safelinks.com.ng";
   try { host = new URL(process.env.APP_URL || "https://safelinks.com.ng").hostname.replace(/^www\./, ""); } catch (_) {}
   return `SafeLinks <no-reply@${host}>`;
@@ -85,4 +87,9 @@ export async function sendEmail({ to, subject, text, noFallback = false }) {
     .run(id("n"), "super_admin", "alert", `Email needs to be sent manually: ${subject}`,
       `To: ${to}\n\n${text}`, Date.now(), 0);
   return { sent: false, method: "manual_fallback" };
+}
+
+/** Where contact forms and support requests for SafeLinks itself go. */
+export function contactEmail() {
+  return process.env.CONTACT_EMAIL || "contact@safelinks.com.ng";
 }

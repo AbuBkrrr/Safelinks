@@ -1,3 +1,4 @@
+import { sendEmail as sendContactEmail, contactEmail } from "../email.js";
 import { queueVoucherOnRouters, userPayload } from "../routerCommands.js";
 import { planDurationMs } from "../planDuration.js";
 import { platformPlanPrice } from "./planPrices.js";
@@ -1046,6 +1047,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     await db.prepare("INSERT INTO support_tickets (id,reseller_id,subject,message,status,time,source,attachment_url) VALUES (?,?,?,?,?,?,?,?)")
       .run(ticketId, resellerId, subject, message, "open", Date.now(), "reseller", attachmentUrl || null);
     json(res, 201, { id: ticketId });
+    const who = await db.prepare("SELECT company_name, email, phone FROM resellers WHERE id = ?").get(resellerId).catch(() => null);
+    sendContactEmail({ to: contactEmail(), noFallback: true, subject: `Support: ${String(subject).slice(0, 100)} (${who?.company_name || resellerId})`,
+      text: `${message}\n\nFrom: ${who?.company_name || resellerId}${who?.email ? " · " + who.email : ""}${who?.phone ? " · " + who.phone : ""}\nReply in Super Admin > Support.` }).catch(() => {});
   });
 
   router.post("/api/reseller/support/:id/messages", async (req, res, { params, body }) => {
