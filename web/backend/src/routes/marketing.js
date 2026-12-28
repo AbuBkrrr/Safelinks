@@ -15,8 +15,8 @@ import { db, id } from "../db.js";
 import { json } from "../http.js";
 import { authenticate } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
-import { sendMessage, normalizePhone } from "../notify.js";
-import { sendEmail } from "../email.js";
+import { sendMessage, normalizePhone, providerConfigured, whatsappMarketingConfigured, listWhatsAppTemplates, sendWhatsAppTemplate } from "../notify.js";
+import { sendEmail, emailConfigured } from "../email.js";
 
 const require = createRequire(import.meta.url);
 let geoip = null;
@@ -50,6 +50,9 @@ export async function migrateMarketing() {
     ALTER TABLE mkt_visits ADD COLUMN IF NOT EXISTS os_version TEXT;
     ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS source TEXT;
     ALTER TABLE mkt_leads ADD COLUMN IF NOT EXISTS last_campaign TEXT;
+    CREATE TABLE IF NOT EXISTS mkt_sends (lead_id TEXT NOT NULL, campaign TEXT NOT NULL, channel TEXT, created_at BIGINT, PRIMARY KEY (lead_id, campaign));
+    ALTER TABLE mkt_sends ADD COLUMN IF NOT EXISTS ok INTEGER DEFAULT 1;
+    ALTER TABLE mkt_sends ADD COLUMN IF NOT EXISTS error TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS mkt_device_key TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS meta_pixel_id TEXT;
     ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS ga_measurement_id TEXT;
@@ -298,20 +301,6 @@ export function registerMarketingRoutes(router) {
     json(res, 200, { ok: true });
   });
 
-  // Bulk SMS / WhatsApp to leads (by status), through the platform's provider.
-  router.post("/api/admin/marketing/leads/message", async (req, res, { body }) => {
-    if (!superAdmin(req, res)) return;
-    const msg = clean(body?.message, 480);
-    if (!msg || msg.length < 3) return json(res, 400, { error: "Write a message" });
-    const st = body?.status && body.status !== "all" ? body.status : null;
-    const rows = st ? await db.prepare("SELECT phone FROM mkt_leads WHERE status = ? AND phone IS NOT NULL").all(st)
-      : await db.prepare("SELECT phone FROM mkt_leads WHERE phone IS NOT NULL AND status <> 'unsubscribed'").all();
-    const phones = [...new Set(rows.map((r) => normalizePhone(r.phone)).filter(Boolean))];
-    let sent = 0;
-    for (const p of phones.slice(0, 2000)) { const o = await sendMessage({ to: p, kind: "marketing", body: msg }); if (o.status !== "failed") sent++; }
-    json(res, 200, { ok: true, recipients: phones.length, sent });
-  });
-
   // Upload a list of contacts (from a CSV/Excel export or pasted text).
   // Duplicates of an existing lead (same email or phone) are skipped.
   router.post("/api/admin/marketing/leads/import", async (req, res, { body }) => {
@@ -339,28 +328,81 @@ export function registerMarketingRoutes(router) {
     json(res, 200, { added, duplicates, invalid });
   });
 
-  // Email leads. Up to 200 per press, so the hosting's mail limits aren't
-  // hit; press again to continue. A lead never gets the same email twice.
-  router.post("/api/admin/marketing/leads/email", async (req, res, { body }) => {
+  // Which channels can reach leads right now, and what's missing.
+  router.get("/api/admin/marketing/channels", async (req, res) => {
     if (!superAdmin(req, res)) return;
-    const subject = clean(body?.subject, 120), msg = String(body?.message || "").trim().slice(0, 4000);
-    if (!subject || msg.length < 3) return json(res, 400, { error: "Write a subject and a message" });
+    const counts = await db.prepare(`SELECT COUNT(*) FILTER (WHERE email IS NOT NULL AND status <> 'unsubscribed') AS emails,
+      COUNT(*) FILTER (WHERE phone IS NOT NULL AND status <> 'unsubscribed') AS phones FROM mkt_leads`).get();
+    json(res, 200, {
+      email: { ready: emailConfigured(), leads: Number(counts.emails) },
+      sms: { ready: providerConfigured(), leads: Number(counts.phones), missing: providerConfigured() ? null : "TERMII_API_KEY" },
+      whatsapp: { ready: whatsappMarketingConfigured(), leads: Number(counts.phones),
+        missing: whatsappMarketingConfigured() ? null : ["WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_WABA_ID"].filter((k) => !process.env[k]).join(", ") },
+    });
+  });
+
+  router.get("/api/admin/marketing/whatsapp-templates", async (req, res) => {
+    if (!superAdmin(req, res)) return;
+    if (!whatsappMarketingConfigured()) return json(res, 200, { templates: [] });
+    try { json(res, 200, { templates: await listWhatsAppTemplates() }); }
+    catch (e) { json(res, 502, { error: `Meta: ${e.message}` }); }
+  });
+
+  // Message leads by email, SMS or WhatsApp. Up to 200 per press (hosting
+  // mail limits; Meta's daily limit for new accounts is 250 people), press
+  // again to continue. A lead never gets the same message twice on the same
+  // channel, and unsubscribed leads get nothing.
+  router.post("/api/admin/marketing/leads/send", async (req, res, { body }) => {
+    if (!superAdmin(req, res)) return;
+    const channel = ["email", "sms", "whatsapp"].includes(body?.channel) ? body.channel : null;
+    if (!channel) return json(res, 400, { error: "Choose email, SMS or WhatsApp" });
     const st = body?.status && body.status !== "all" ? body.status : null;
-    const campaign = crypto.createHash("sha1").update(subject + "\n" + msg).digest("hex").slice(0, 16);
-    const where = `email IS NOT NULL AND status <> 'unsubscribed' AND COALESCE(last_campaign,'') <> ?${st ? " AND status = ?" : ""}`;
+    const msg = String(body?.message || "").trim().slice(0, channel === "email" ? 4000 : 900);
+    const subject = clean(body?.subject, 120);
+    const template = clean(body?.template, 120), language = clean(body?.language, 12) || "en";
+    const extra = Array.isArray(body?.params) ? body.params.map((x) => clean(x, 200) || "") : [];
+    if (channel === "email" && (!subject || msg.length < 3)) return json(res, 400, { error: "Write a subject and a message" });
+    if (channel === "sms" && msg.length < 3) return json(res, 400, { error: "Write a message" });
+    if (channel === "whatsapp" && !template) return json(res, 400, { error: "Choose an approved WhatsApp template" });
+    if (channel === "email" && !emailConfigured()) return json(res, 400, { error: "Email isn't set up on the hosting" });
+    if (channel === "sms" && !providerConfigured()) return json(res, 400, { error: "SMS needs TERMII_API_KEY in the hosting settings" });
+    if (channel === "whatsapp" && !whatsappMarketingConfigured()) return json(res, 400, { error: "WhatsApp needs WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_WABA_ID" });
+
+    const campaign = channel + ":" + crypto.createHash("sha1").update([subject, msg, template, language, ...extra].join("\n")).digest("hex").slice(0, 16);
+    const contact = channel === "email" ? "email" : "phone";
+    const where = `l.${contact} IS NOT NULL AND l.status <> 'unsubscribed' AND NOT EXISTS (SELECT 1 FROM mkt_sends x WHERE x.lead_id = l.id AND x.campaign = ?)${st ? " AND l.status = ?" : ""}`;
     const args = st ? [campaign, st] : [campaign];
-    const rows = await db.prepare(`SELECT id, name, email FROM mkt_leads WHERE ${where} ORDER BY created_at LIMIT 200`).all(...args);
+    const rows = await db.prepare(`SELECT l.id, l.name, l.email, l.phone FROM mkt_leads l WHERE ${where} ORDER BY l.created_at LIMIT 200`).all(...args);
     const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
-    let sent = 0, failed = 0;
+    const first = (n) => String(n || "").trim().split(/\s+/)[0] || "there";
+    let sent = 0, failed = 0, lastError = null;
     for (const l of rows) {
-      const text = msg.replace(/\{name\}/g, l.name || "there")
-        + `\n\n--\nSafeLinks · ${app}\nDon't want these emails? Unsubscribe: ${app}/api/mkt/unsubscribe?l=${l.id}&t=${unsubToken(l.id)}`;
-      const r = await sendEmail({ to: l.email, subject, text, noFallback: true });
-      if (r.sent) { sent++; await db.prepare("UPDATE mkt_leads SET last_campaign = ?, status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END WHERE id = ?").run(campaign, l.id); }
-      else failed++;
+      let ok = false, err = null;
+      if (channel === "email") {
+        const text = msg.replace(/\{name\}/g, first(l.name))
+          + `\n\n--\nSafeLinks · ${app}\nDon't want these emails? Unsubscribe: ${app}/api/mkt/unsubscribe?l=${l.id}&t=${unsubToken(l.id)}`;
+        ok = (await sendEmail({ to: l.email, subject, text, noFallback: true })).sent;
+        if (!ok) err = "mail server refused";
+      } else if (channel === "sms") {
+        const o = await sendMessage({ to: l.phone, kind: "marketing", body: msg.replace(/\{name\}/g, first(l.name)) + " Reply STOP to opt out" });
+        ok = o.status === "sent"; err = o.error;
+      } else {
+        const o = await sendWhatsAppTemplate({ to: l.phone, template, language, params: [first(l.name), ...extra] .slice(0, Math.max(0, Number(body?.vars) || 0)) });
+        ok = o.sent; err = o.error;
+      }
+      // Failures are recorded too, so a bad number isn't retried on every press.
+      await db.prepare("INSERT INTO mkt_sends (lead_id, campaign, channel, created_at, ok, error) VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(l.id, campaign, channel, Date.now(), ok ? 1 : 0, ok ? null : String(err || "failed").slice(0, 200));
+      if (ok) { sent++; await db.prepare("UPDATE mkt_leads SET status = 'contacted' WHERE id = ? AND status = 'new'").run(l.id); }
+      else { failed++; lastError = err; }
+      // A provider-wide problem (bad key, no template): stop instead of burning through the list.
+      if (!ok && failed >= 5 && sent === 0) {
+        await db.prepare("DELETE FROM mkt_sends WHERE campaign = ? AND ok = 0").run(campaign); // retry them once it's fixed
+        break;
+      }
     }
-    const left = await db.prepare(`SELECT COUNT(*) AS n FROM mkt_leads WHERE ${where}`).get(...args);
-    json(res, 200, { sent, failed, remaining: Number(left.n) });
+    const left = await db.prepare(`SELECT COUNT(*) AS n FROM mkt_leads l WHERE ${where}`).get(...args);
+    json(res, 200, { sent, failed, remaining: Number(left.n), lastError });
   });
 
   // Public: one-click unsubscribe from the link in marketing emails.

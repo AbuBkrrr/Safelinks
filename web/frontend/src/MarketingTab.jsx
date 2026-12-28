@@ -73,6 +73,82 @@ export function parseContacts(text) {
   return out.filter((r) => r.email || r.phone);
 }
 
+function MessageLeads({ showToast, onSent }) {
+  const [ch, setCh] = useState("email");
+  const [info, setInfo] = useState(null);
+  const [tpls, setTpls] = useState(null);
+  const [f, setF] = useState({ subject: "", message: "Hi {name},\n\n", status: "all", template: "", params: [] });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { http.get("/api/admin/marketing/channels").then(setInfo).catch(() => {}); }, []);
+  useEffect(() => {
+    if (ch !== "whatsapp" || tpls || !info?.whatsapp?.ready) return;
+    http.get("/api/admin/marketing/whatsapp-templates").then((r) => setTpls(r.templates || [])).catch((e) => { setTpls([]); showToast(e.message, "error"); });
+  }, [ch, info]);
+  const c = info?.[ch];
+  const tpl = (tpls || []).find((t) => `${t.name}|${t.language}` === f.template);
+  const smsText = f.message.replace(/\{name\}/g, "Amina") + " Reply STOP to opt out";
+  const preview = tpl ? tpl.body.replace(/\{\{(\d+)\}\}/g, (_, n) => (n === "1" ? "Amina" : f.params[Number(n) - 2] || `{{${n}}}`)) : "";
+  const tab = (k, label) => (
+    <button key={k} onClick={() => setCh(k)} style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${ch === k ? T.primary : T.border}`, background: ch === k ? T.primary : "#fff", color: ch === k ? "#fff" : T.text, fontWeight: 600, cursor: "pointer", fontSize: 13 }}>
+      {label} {info && <span style={{ opacity: 0.8, fontWeight: 400 }}>{info[k].ready ? `· ${info[k].leads}` : "· not set up"}</span>}
+    </button>);
+  async function send() {
+    const label = { email: "email", sms: "SMS", whatsapp: "WhatsApp message" }[ch];
+    if (!window.confirm(`Send this ${label} to your "${f.status}" leads?`)) return;
+    setBusy(true);
+    try {
+      const r = await http.post("/api/admin/marketing/leads/send", { channel: ch, status: f.status, subject: f.subject, message: f.message,
+        template: tpl?.name, language: tpl?.language, vars: tpl?.vars || 0, params: f.params });
+      showToast(`Sent ${r.sent}${r.failed ? ` · ${r.failed} failed${r.lastError ? ` (${r.lastError})` : ""}` : ""}${r.remaining ? ` · ${r.remaining} still to send, press Send again` : " · all done"}`, r.failed && !r.sent ? "error" : undefined);
+      onSent();
+    } catch (e) { showToast(e.message, "error"); }
+    setBusy(false);
+  }
+  return (
+    <Panel title="Message leads" style={{ marginTop: 12 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>{tab("email", "Email")}{tab("sms", "SMS")}{tab("whatsapp", "WhatsApp")}</div>
+      {c && !c.ready ? (
+        <div style={{ background: `${T.warning}14`, border: `1px solid ${T.warning}55`, borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 1.55 }}>
+          {ch === "email" && <>Email isn't set up on the hosting. Add SMTP settings (SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM) on the Node.js app page, then Restart.</>}
+          {ch === "sms" && <>SMS goes through Termii. Create an account at termii.com, register a sender ID (e.g. "SafeLinks"), then add <b>TERMII_API_KEY</b> (and TERMII_SENDER_ID) on the Node.js app page and Restart.</>}
+          {ch === "whatsapp" && <>Missing on the Node.js app page: <b>{c.missing}</b>. WHATSAPP_WABA_ID is your WhatsApp Business Account ID (1700543505080685 for "Safelinks"). Then create a <b>Marketing</b> template in WhatsApp Manager and wait for it to be approved.</>}
+        </div>
+      ) : (<>
+        <div style={{ display: "grid", gridTemplateColumns: ch === "email" ? "2fr 1fr" : "1fr", gap: 10 }}>
+          {ch === "email" && <Field label="Subject"><input style={inputStyle} value={f.subject} placeholder="Start your own WiFi business this month" onChange={(e) => setF({ ...f, subject: e.target.value })} /></Field>}
+          <Field label="Send to"><select style={inputStyle} value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}>{["all", "new", "contacted", "demo booked", "lost"].map((s) => <option key={s}>{s}</option>)}</select></Field>
+        </div>
+        {ch !== "whatsapp" ? (<>
+          <Field label={`Message${ch === "sms" ? ` (${smsText.length} characters · ${Math.ceil(smsText.length / 160)} SMS each)` : ""}`}>
+            <textarea style={{ ...inputStyle, minHeight: ch === "email" ? 120 : 70 }} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
+          <div style={{ fontSize: 12, color: T.sub, marginBottom: 10 }}>
+            {"{name}"} becomes each person's first name.{" "}
+            {ch === "email" ? "An unsubscribe link is added at the bottom." : "\"Reply STOP to opt out\" is added. Numbers on Do-Not-Disturb only receive SMS through Termii's DND route (TERMII_CHANNEL=dnd)."}
+          </div>
+        </>) : (<>
+          <Field label="Approved template">
+            <select style={inputStyle} value={f.template} onChange={(e) => setF({ ...f, template: e.target.value, params: [] })}>
+              <option value="">{tpls === null ? "Loading templates…" : tpls.length ? "Choose a template" : "No approved marketing templates yet"}</option>
+              {(tpls || []).map((t) => <option key={`${t.name}|${t.language}`} value={`${t.name}|${t.language}`}>{t.name} ({t.language}) · {t.category.toLowerCase()}</option>)}
+            </select></Field>
+          {tpl && <>
+            {tpl.hasHeaderMedia && <div style={{ fontSize: 12, color: T.danger, marginBottom: 8 }}>This template has an image or video header, which isn't supported here. Use a text-only template.</div>}
+            {Array.from({ length: Math.max(0, tpl.vars - 1) }, (_, i) => (
+              <Field key={i} label={`{{${i + 2}}}`}><input style={inputStyle} value={f.params[i] || ""} onChange={(e) => { const p = [...f.params]; p[i] = e.target.value; setF({ ...f, params: p }); }} /></Field>))}
+            <div style={{ background: "#e7fbe9", borderRadius: 10, padding: 12, fontSize: 13, whiteSpace: "pre-wrap", marginBottom: 10 }}>{preview}</div>
+          </>}
+          <div style={{ fontSize: 12, color: T.sub, marginBottom: 10, lineHeight: 1.5 }}>
+            Meta only lets a business message people who haven't written to it first with an approved template. {"{{1}}"} is filled with each person's first name.
+            New WhatsApp accounts can reach 250 people a day; this grows as people read your messages.
+          </div>
+        </>)}
+        <Btn disabled={busy || (ch === "whatsapp" && !tpl)} onClick={send}><Send size={13} /> {busy ? "Sending…" : "Send"}</Btn>
+        <span style={{ fontSize: 12, color: T.sub, marginLeft: 10 }}>Up to 200 per press. No one gets the same message twice; unsubscribed leads are skipped.</span>
+      </>)}
+    </Panel>
+  );
+}
+
 export default function MarketingTab({ showToast = () => {} }) {
   const [days, setDays] = useState(30);
   const [view, setView] = useState("overview");
@@ -83,9 +159,7 @@ export default function MarketingTab({ showToast = () => {} }) {
   const [settings] = useLoad("/api/admin/marketing/settings");
   const [nl, setNl] = useState({ label: "", channel: "whatsapp", campaign: "" });
   const [qr, setQr] = useState(null);
-  const [bulk, setBulk] = useState({ message: "", status: "new" });
   const [imp, setImp] = useState({ text: "", source: "", consent: false, busy: false });
-  const [mail, setMail] = useState({ subject: "", message: "Hi {name},\n\n", status: "all", busy: false });
   const parsed = parseContacts(imp.text);
   const [px, setPx] = useState(null);
   const reloadAll = () => { reloadOv(); reloadOpens(); reloadLeads(); };
@@ -284,34 +358,7 @@ export default function MarketingTab({ showToast = () => {} }) {
                     </td>
                   </tr>))}</tbody></table></div>)}
           </Panel>
-          <Panel title="Email leads" style={{ marginTop: 12 }}>
-            <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 8 }}>
-              Write {"{name}"} to use each person's name. An unsubscribe link is added automatically, and no one gets the same email twice.
-              Sends up to 200 per press to stay within your hosting's mail limit; press again to continue.
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10 }}>
-              <Field label="Subject"><input style={inputStyle} value={mail.subject} placeholder="Start your own WiFi business this month" onChange={(e) => setMail({ ...mail, subject: e.target.value })} /></Field>
-              <Field label="Send to"><select style={inputStyle} value={mail.status} onChange={(e) => setMail({ ...mail, status: e.target.value })}>{["all", "new", "contacted", "demo booked", "lost"].map((s) => <option key={s}>{s}</option>)}</select></Field>
-            </div>
-            <Field label="Message"><textarea style={{ ...inputStyle, minHeight: 120 }} value={mail.message} onChange={(e) => setMail({ ...mail, message: e.target.value })} /></Field>
-            <Btn disabled={mail.busy} onClick={async () => {
-              if (!window.confirm(`Send this email to your "${mail.status}" leads?`)) return;
-              setMail({ ...mail, busy: true });
-              try {
-                const r = await http.post("/api/admin/marketing/leads/email", mail);
-                showToast(`Sent ${r.sent}${r.failed ? ` · ${r.failed} failed` : ""}${r.remaining ? ` · ${r.remaining} still to send, press Send again` : " · all done"}`, r.failed && !r.sent ? "error" : undefined);
-                reloadLeads();
-              } catch (e) { showToast(e.message, "error"); }
-              setMail((x) => ({ ...x, busy: false }));
-            }}><Send size={13} /> {mail.busy ? "Sending…" : "Send email"}</Btn>
-          </Panel>
-          <Panel title="Message leads (SMS)" style={{ marginTop: 12 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10, alignItems: "end" }}>
-              <Field label="Message"><input style={inputStyle} value={bulk.message} placeholder="Your 7-day free trial is waiting: …" onChange={(e) => setBulk({ ...bulk, message: e.target.value })} /></Field>
-              <Field label="Send to"><select style={inputStyle} value={bulk.status} onChange={(e) => setBulk({ ...bulk, status: e.target.value })}>{["all", "new", "contacted", "demo booked", "lost"].map((s) => <option key={s}>{s}</option>)}</select></Field>
-              <Btn onClick={async () => { try { const r = await http.post("/api/admin/marketing/leads/message", bulk); showToast(`Sent to ${r.sent} of ${r.recipients}`); } catch (e) { showToast(e.message, "error"); } }}><Send size={13} /> Send</Btn>
-            </div>
-          </Panel>
+          <MessageLeads showToast={showToast} onSent={reloadLeads} />
         </>)}
 
         {view === "settings" && px && (
