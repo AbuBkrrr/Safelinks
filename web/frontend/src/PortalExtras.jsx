@@ -51,7 +51,7 @@ export function UsageCard({ resellerId, clientMac, color, onRenew }) {
     <div style={{ border: `1px solid ${T.border}`, borderRadius: 12, padding: 14, marginBottom: 14, background: "#fff" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
         <div style={{ fontWeight: 700, color: T.ink, fontSize: 14 }}>{x.plan}</div>
-        <div style={{ fontSize: 12, color: T.success, fontWeight: 600 }}>● Connected</div>
+        <div style={{ fontSize: 12, color: T.success, fontWeight: 600 }}>● Active</div>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: T.sub, marginBottom: 4 }}>
         <span><Clock size={11} /> Time</span><span>{fmtLeft(x.expiresAt - now)}</span>
@@ -61,6 +61,7 @@ export function UsageCard({ resellerId, clientMac, color, onRenew }) {
         <span>Data</span><span>{x.dataLimitMb ? `${fmtBytes(Math.max(0, x.dataLimitMb * 1048576 - x.bytesUsed))} left of ${fmtBytes(x.dataLimitMb * 1048576)}` : `${fmtBytes(x.bytesUsed)} used · unlimited`}</span>
       </div>
       <Bar pct={dataPct ?? 100} color={dataPct != null && dataPct < 15 ? T.danger : T.success} />
+      <div style={{ fontSize: 11.5, color: T.sub, marginTop: 10 }}>Not browsing (for example after the WiFi restarted)? Type your login code under "Already have a voucher?" below.</div>
       {onRenew && <Btn variant="outline" onClick={onRenew} style={{ width: "100%", justifyContent: "center", marginTop: 12 }}><RefreshCw size={13} /> Add more time</Btn>}
     </div>
   );

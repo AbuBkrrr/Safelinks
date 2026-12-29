@@ -5,6 +5,7 @@
 // command all run the same one line on the router, so a shared or old app
 // download still configures routers with today's script.
 import { readFileSync } from "node:fs";
+import { randomInt } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { db } from "../db.js";
@@ -77,6 +78,7 @@ export async function buildOpenwrtScript(req, pc) {
   return readFileSync(OPENWRT_PATH, "utf8").replace(/__([A-Z]+)__/g, (m, k) => (k in vals ? shq(vals[k]) : m));
 }
 
+const PASS_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 export async function buildSetupScript(req, pc) {
   let cfg = {};
   try { cfg = JSON.parse(pc.config || "{}"); } catch (_) {}
@@ -89,6 +91,8 @@ export async function buildSetupScript(req, pc) {
     SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
     WANMODE: cfg.wanMode === "pppoe" ? "pppoe" : "dhcp", WANIF: cfg.wanInterface || "ether1",
     WANUSER: cfg.wanUser || "", WANPASS: cfg.wanPass || "", ADMINMAC: cfg.adminMac || "", STATUSURL: routerStatusUrl(), STATUSKEY: process.env.ROUTER_STATUS_KEY || DEFAULT_STATUS_KEY,
+    // Used only where the router can't make its own (:rndstr is RouterOS 7).
+    SPAREPASS: Array.from({ length: 20 }, () => PASS_CHARS[randomInt(PASS_CHARS.length)]).join(""),
     WDTICKS: String(Math.max(3, Math.round(Number(process.env.ROUTER_WATCHDOG_HOURS || 3) * 6))),
     HOSTS: [...hosts].filter((h) => /^[a-z0-9.-]+$/i.test(h) && h.includes(".")).join(","),
   };

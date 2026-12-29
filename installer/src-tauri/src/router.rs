@@ -53,6 +53,14 @@ async fn connect_as(ip: &str, user: &str, password: &str) -> Result<Handle<Accep
         russh::kex::CURVE25519,
         russh::kex::CURVE25519_PRE_RFC_8731,
     ]);
+    // RouterOS 6 before 6.45 only has SHA-1 RSA host keys ("ssh-rsa").
+    preferred.key = std::borrow::Cow::Borrowed(&[
+        russh_keys::key::ED25519,
+        russh_keys::key::ECDSA_SHA2_NISTP256,
+        russh_keys::key::RSA_SHA2_256,
+        russh_keys::key::RSA_SHA2_512,
+        russh_keys::key::SSH_RSA,
+    ]);
     let mut cfg_inner = client::Config::default();
     cfg_inner.preferred = preferred;
     let cfg = Arc::new(cfg_inner);

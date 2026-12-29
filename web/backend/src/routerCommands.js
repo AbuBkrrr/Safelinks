@@ -65,10 +65,15 @@ export function commandLine(c) {
 
 // True once any of the reseller's routers has applied create_user for this
 // login, so the portal can send the browser to the router's login page.
+// Controllers (Omada/UniFi) don't hold logins, so they don't count; and
+// every ONLINE router must have it, since the phone may be on any of them.
 export async function userReadyOnRouter(resellerId, username) {
   const row = await db.prepare(
-    `SELECT 1 FROM router_commands c JOIN routers r ON r.router_id = c.router_id
-     WHERE r.reseller_id = ? AND c.type = 'create_user' AND c.status = 'executed' AND c.payload LIKE ? LIMIT 1`
+    `SELECT COUNT(*) FILTER (WHERE c.status = 'executed') AS done,
+            COUNT(*) FILTER (WHERE c.status IN ('pending','sent') AND r.status = 'online') AS waiting
+       FROM router_commands c JOIN routers r ON r.router_id = c.router_id
+      WHERE r.reseller_id = ? AND c.type = 'create_user' AND c.payload LIKE ?
+        AND COALESCE(r.platform, 'mikrotik') NOT IN ('omada', 'unifi')`
   ).get(resellerId, `%"username":"${String(username).replace(/[%_"]/g, "")}"%`);
-  return !!row;
+  return Number(row?.done) > 0 && Number(row?.waiting) === 0;
 }

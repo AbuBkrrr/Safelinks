@@ -3,7 +3,7 @@
 # Served filled-in by GET /api/setup/<PAIRING-CODE>.rsc. Run on the router:
 #   /tool fetch url="<API>/api/setup/<CODE>.rsc" dst-path=safelinks-setup.rsc check-certificate=no; /import safelinks-setup.rsc
 # Idempotent: safe to run again on an already-configured router.
-# Targets RouterOS 7.x and 6.45+. Commands that exist on only some routers
+# Targets RouterOS 7.x and 6.x (tested on 7.25, 6.49 and 6.42). Commands that exist on only some routers
 # (wireless vs wifi packages, routerboard) are compiled at run time with
 # :parse or wrapped in on-error, so one missing menu never aborts the import.
 # =============================================================================
@@ -23,12 +23,14 @@
 :log info "safelinks: setup start"
 # The router makes its own admin password; it is sent only to SafeLinks when
 # pairing succeeds (Super Admin can see it, resellers can't). Made with
-# [:parse] so RouterOS versions without :rndstr still run the rest.
+# [:parse] so RouterOS versions without :rndstr (before 7) still run the
+# rest; those use a random one SafeLinks put in this one-time script.
 :global slNewPass ""
 :do {
     :local g [:parse ":return [:rndstr length=20 from=\"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789\"]"]
     :set slNewPass [$g]
 } on-error={}
+:if ([:len $slNewPass] < 12) do={ :set slNewPass "__SPAREPASS__" }
 
 # --- 1. WAN --------------------------------------------------------------
 :do { /interface bridge port remove [find interface=$slWanIf] } on-error={}
@@ -139,19 +141,22 @@
 /ip hotspot walled-garden ip add action=accept dst-address-list="safelinks-portal" comment="SafeLinks portal"
 
 # --- 6b. Lock the router --------------------------------------------------
-# Trust the built-in certificate authorities so HTTPS checks can verify sites.
-:do { /certificate settings set builtin-trust-anchors=trusted } on-error={}
+# RouterOS reads a whole script before running it, so a command one version
+# lacks would stop everything: version-specific lines are compiled with
+# [:parse] at the moment they run and simply skipped where missing.
+# Trust the built-in certificate authorities so HTTPS checks can verify sites (v7).
+:do { [:parse "/certificate settings set builtin-trust-anchors=trusted"] } on-error={}
 # Only what SafeLinks needs stays on; no unused ways in.
 :foreach s in={"telnet";"ftp";"api";"api-ssl"} do={ :do { /ip service set [find name=$s] disabled=yes } on-error={} }
-:do { /tool mac-server set allowed-interface-list=none } on-error={}
-:do { /tool mac-server mac-winbox set allowed-interface-list=none } on-error={}
-:do { /ip neighbor discovery-settings set discover-interface-list=none } on-error={}
-:do { /tool bandwidth-server set enabled=no } on-error={}
+:do { [:parse "/tool mac-server set allowed-interface-list=none"] } on-error={ :do { [:parse "/tool mac-server set [find] disabled=yes"] } on-error={} }
+:do { [:parse "/tool mac-server mac-winbox set allowed-interface-list=none"] } on-error={ :do { [:parse "/tool mac-server mac-winbox set [find] disabled=yes"] } on-error={} }
+:do { [:parse "/ip neighbor discovery-settings set discover-interface-list=none"] } on-error={}
+:do { [:parse "/tool bandwidth-server set enabled=no"] } on-error={}
 # One paid login = one device: packets to customers leave with TTL 1, so a
 # second router or phone hotspot behind a customer can't share the plan.
 :do { /ip firewall mangle remove [find comment="SafeLinks no-sharing"] } on-error={}
 /ip firewall mangle add chain=postrouting out-interface="safelinks-bridge" action=change-ttl new-ttl=set:1 passthrough=yes comment="SafeLinks no-sharing"
-:do { /ipv6 settings set disable-ipv6=yes } on-error={}
+:do { [:parse "/ipv6 settings set disable-ipv6=yes"] } on-error={}
 
 # --- 7. Agent: pairing, 15s check-in, commands, metrics -------------------
 :do { /system scheduler remove [find name~"^safelinks"] } on-error={}
@@ -162,13 +167,23 @@
     :global slCode
     :local hw ""
     :do { :set hw [/system routerboard get serial-number] } on-error={}
-    :if ([:len $hw] = 0) do={ :do { :set hw [/system license get system-id] } on-error={} }
-    :if ([:len $hw] = 0) do={ :do { :set hw [/system license get software-id] } on-error={} }
+    :if ([:len $hw] = 0) do={ :do { :set hw [[:parse ":return [/system license get system-id]"]] } on-error={} }
+    :if ([:len $hw] = 0) do={ :do { :set hw [[:parse ":return [/system license get software-id]"]] } on-error={} }
     :local model "x86"
     :do { :set model [/system routerboard get model] } on-error={}
     :global slNewPass
     :local data ("code=" . $slCode . "&model=" . $model . "&firmware=" . [/system resource get version] . "&identity=" . [/system identity get name] . "&hw=" . $hw . "&admin_pass=" . $slNewPass)
-    :local r ([/tool fetch url=($slApi . "/api/agent/register") http-method=post http-data=$data check-certificate=no as-value output=user]->"data")
+    :local r ""
+    # output=user came in RouterOS 6.43; older ones save the reply to a file.
+    :do {
+        :set r [[:parse ":return ([/tool fetch url=\$u http-method=post http-data=\$d check-certificate=no as-value output=user]->\"data\")"] u=($slApi . "/api/agent/register") d=$data]
+    } on-error={
+        :do { /file remove [find name="safelinks-r.txt"] } on-error={}
+        /tool fetch url=($slApi . "/api/agent/register") http-method=post http-data=$data check-certificate=no dst-path="safelinks-r.txt"
+        :delay 1s
+        :set r [/file get [find name="safelinks-r.txt"] contents]
+        /file remove [find name="safelinks-r.txt"]
+    }
     :if ([:typeof [:find $r "STATUS OK"]] = "nil") do={ :log error ("safelinks: register failed " . $r); :error "register failed" }
     :local rid ""
     :local key ""
@@ -196,7 +211,16 @@
     :local auth ("router_id=" . $slRouterId . "&api_key=" . $slKey)
     :local r ""
     :do {
-        :set r ([/tool fetch url=($slApi . "/api/agent/checkin") http-method=post http-data=$auth check-certificate=no as-value output=user]->"data")
+        # output=user came in RouterOS 6.43; older ones save the reply to a file.
+        :do {
+            :set r [[:parse ":return ([/tool fetch url=\$u http-method=post http-data=\$d check-certificate=no as-value output=user]->\"data\")"] u=($slApi . "/api/agent/checkin") d=$auth]
+        } on-error={
+            :do { /file remove [find name="safelinks-r.txt"] } on-error={}
+            /tool fetch url=($slApi . "/api/agent/checkin") http-method=post http-data=$auth check-certificate=no dst-path="safelinks-r.txt"
+            :delay 1s
+            :set r [/file get [find name="safelinks-r.txt"] contents]
+            /file remove [find name="safelinks-r.txt"]
+        }
     } on-error={ :log warning "safelinks: check-in failed" }
     :if ([:typeof [:find $r "NEXT_CHECKIN"]] != "nil") do={
         :do { :if ([/system scheduler get [find name="safelinks-watchdog"] comment] != "0") do={ /system scheduler set [find name="safelinks-watchdog"] comment="0" } } on-error={}
@@ -327,11 +351,11 @@
     :if ($n > 0 && [:len "__STATUSURL__"] > 0) do={
         :local s ""
         :do {
-            :if ([:pick "__STATUSURL__" 0 6] = "https:") do={
-                :set s ([/tool fetch url="__STATUSURL__" http-header-field="apikey: __STATUSKEY__" check-certificate=yes as-value output=user]->"data")
-            } else={
-                :set s ([/tool fetch url="__STATUSURL__" http-header-field="apikey: __STATUSKEY__" check-certificate=no as-value output=user]->"data")
-            }
+            # Compiled at run time: RouterOS before 6.43 lacks these options
+            # and simply skips this check.
+            :local cc "no"
+            :if ([:pick "__STATUSURL__" 0 6] = "https:") do={ :set cc "yes" }
+            :set s [[:parse (":return ([/tool fetch url=\"__STATUSURL__\" http-header-field=\"apikey: __STATUSKEY__\" check-certificate=" . $cc . " as-value output=user]->\"data\")")]]
         } on-error={}
         :local p [:find $s "\"age\":"]
         :if ([:typeof $p] != "nil") do={
