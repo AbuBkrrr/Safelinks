@@ -87,6 +87,133 @@ async fn connect_as(ip: &str, user: &str, password: &str) -> Result<Handle<Accep
     Ok(session)
 }
 
+// ---------------------------------------------------------------------------
+// Old MikroTik routers. The setup script is tested down to RouterOS 6.42.
+// Anything older (RouterOS 3, 4, 5 and early 6) is first moved to RouterOS
+// 6.49 long-term, MikroTik's free update: the router downloads MikroTik's own
+// signed package (RouterOS checks the signature) and restarts. RouterOS 5
+// and older only accept Telnet from this app, so that is used for this step.
+// ---------------------------------------------------------------------------
+const OLDEST_TESTED: (u32, u32) = (6, 42);
+const UPGRADE_TO: &str = "6.49.19";
+
+enum Console {
+    Ssh(Handle<AcceptAllKeys>),
+    Telnet(crate::ros_telnet::Telnet),
+}
+
+impl Console {
+    async fn run(&mut self, cmd: &str, wait: Duration) -> Result<String, String> {
+        match self {
+            Console::Ssh(h) => tokio::time::timeout(wait, exec_raw(h, cmd))
+                .await
+                .map_err(|_| "The router stopped answering".to_string())?,
+            Console::Telnet(t) => t.run(cmd, wait).await,
+        }
+    }
+}
+
+/// (version text, major, minor, architecture, board) as the router reports.
+async fn ros_info(c: &mut Console) -> Result<(String, u32, u32, String, String), String> {
+    // "SL" . "V=" so the echoed command itself never matches.
+    let out = c
+        .run(":put (\"SL\" . \"V=\" . [/system resource get version] . \";\" . [/system resource get architecture-name] . \";\" . [/system resource get board-name])", Duration::from_secs(20))
+        .await?;
+    let line = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("SLV=").map(|x| x.to_string()))
+        .ok_or_else(|| "This MikroTik is too old to read its version (RouterOS 3 or older). SafeLinks needs RouterOS 6 or newer.".to_string())?;
+    let mut p = line.split(';');
+    let ver = p.next().unwrap_or("").trim().to_string();
+    let arch = p.next().unwrap_or("").trim().to_string();
+    let board = p.next().unwrap_or("").trim().to_string();
+    let num: Vec<u32> = ver
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|x| !x.is_empty())
+        .take(2)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    Ok((ver, *num.first().unwrap_or(&0), *num.get(1).unwrap_or(&0), arch, board))
+}
+
+/// RouterOS 6 package name for this hardware; None when it can't run 6.
+fn v6_arch(arch: &str) -> Option<&'static str> {
+    match arch.to_ascii_lowercase().as_str() {
+        "x86" | "i386" | "x86_64" => Some("x86"),
+        "mipsbe" => Some("mipsbe"),
+        "powerpc" | "ppc" => Some("ppc"),
+        "tile" => Some("tile"),
+        "arm" => Some("arm"),
+        "mmips" => Some("mmips"),
+        "smips" => Some("smips"),
+        _ => None, // e.g. mipsle (RB500 series) stopped at RouterOS 5
+    }
+}
+
+/// SSH, or Telnet when the router's SSH is too old for this app.
+async fn open_console(ip: &str, user: &str, password: &str) -> Result<Console, String> {
+    match connect(ip, user, password).await {
+        Ok(h) => Ok(Console::Ssh(h)),
+        Err(e) if e.contains("No common") || e.contains("Timed out connecting") => {
+            let mut t = crate::ros_telnet::Telnet::connect(ip, 23).await.map_err(|_| e.clone())?;
+            t.login(user, password).await?;
+            Ok(Console::Telnet(t))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes sure a MikroTik runs RouterOS 6.42 or newer, updating it if needed.
+/// Ok(true) when it was updated. Leaves no connection open.
+async fn ensure_modern_routeros(ip: &str, user: &str, password: &str, log: &mut Vec<String>) -> Result<bool, String> {
+    let mut c = open_console(ip, user, password).await?;
+    if let Console::Ssh(h) = &mut c {
+        if detect_platform(h).await == "openwrt" {
+            if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+            return Ok(false);
+        }
+    }
+    let (ver, major, minor, arch, board) = ros_info(&mut c).await?;
+    if (major, minor) >= OLDEST_TESTED {
+        if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+        return Ok(false);
+    }
+    let pkg_arch = v6_arch(&arch).ok_or_else(|| format!(
+        "This MikroTik ({}, RouterOS {}) is too old to run RouterOS 6, which SafeLinks needs. Use a newer MikroTik model.", board, ver))?;
+    log.push(format!("This MikroTik runs RouterOS {}. Updating it to RouterOS {} first (free MikroTik update, about 5 minutes). Keep it plugged in.", ver, UPGRADE_TO));
+    let file = format!("routeros-{}-{}.npk", pkg_arch, UPGRADE_TO);
+    // download.mikrotik.com over http: RouterOS 5 has no https, and RouterOS
+    // verifies the package's MikroTik signature before installing it.
+    let out = c
+        .run(&format!("/tool fetch url=\"http://download.mikrotik.com/routeros/{}/{}\" dst-path=\"{}\"", UPGRADE_TO, file, file), Duration::from_secs(900))
+        .await?;
+    if !out.contains("finished") {
+        let why = out.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("status:")).last().unwrap_or("").to_string();
+        return Err(format!("The router could not download the RouterOS update. Check its internet cable. {}", why));
+    }
+    let _ = c.run("/system script remove [find name=\"safelinks-update\"]", Duration::from_secs(10)).await;
+    let _ = c.run("/system script add name=\"safelinks-update\" source=\"/system reboot\"", Duration::from_secs(10)).await;
+    let _ = c.run("/system script run safelinks-update", Duration::from_secs(5)).await;
+    drop(c);
+    log.push("Router is installing the update and restarting...".to_string());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    for _ in 0..48 {
+        if let Ok(mut c) = open_console(ip, user, password).await {
+            if let Ok((v, ma, mi, _, _)) = ros_info(&mut c).await {
+                let _ = c.run("/system script remove [find name=\"safelinks-update\"]", Duration::from_secs(10)).await;
+                if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+                if (ma, mi) >= OLDEST_TESTED {
+                    log.push(format!("Router updated to RouterOS {}.", v));
+                    return Ok(true);
+                }
+                return Err(format!("The router restarted but is still on RouterOS {}; its licence may not allow updates. Update it to RouterOS 6 or 7 in Winbox, then click Set up again.", v));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Err("The router has not come back after the update. Wait 5 minutes, then click Set up again.".to_string())
+}
+
 fn is_ros_error(s: &str) -> bool {
     let lower = s.to_lowercase();
     let trimmed = s.trim_start();
@@ -322,7 +449,23 @@ pub async fn installer_router_test_ssh(
     user: String,
     password: String,
 ) -> Result<TestSshResult, String> {
-    let mut session = connect(&ip, &user, &password).await?;
+    let mut session = match connect(&ip, &user, &password).await {
+        Ok(s) => s,
+        Err(e) if e.contains("No common") => {
+            // RouterOS 5 or older: readable over Telnet, updated during setup.
+            let mut t = crate::ros_telnet::Telnet::connect(&ip, 23).await.map_err(|_| e.clone())?;
+            t.login(&user, &password).await?;
+            let mut c = Console::Telnet(t);
+            let (ver, _, _, arch, board) = ros_info(&mut c).await?;
+            let note = if v6_arch(&arch).is_some() {
+                format!("RouterOS {}: SafeLinks will update it to RouterOS {} during setup.", ver, UPGRADE_TO)
+            } else {
+                format!("RouterOS {}: this model is too old for SafeLinks (it can't run RouterOS 6).", ver)
+            };
+            return Ok(TestSshResult { ok: true, ip, identity: format!("MikroTik {}", board), resource: note });
+        }
+        Err(e) => return Err(e),
+    };
     let (identity, resource) = if detect_platform(&mut session).await == "openwrt" {
         let rel = exec_raw(&mut session, "cat /etc/openwrt_release; cat /tmp/sysinfo/model 2>/dev/null").await.unwrap_or_default();
         (format!("OpenWrt router ({})", exec_raw(&mut session, "uci -q get system.@system[0].hostname").await.unwrap_or_default().trim()), rel)
@@ -359,10 +502,14 @@ pub async fn installer_router_apply_config(
         return Err("WiFi password must be at least 8 characters".into());
     }
 
-    let mut session = connect(&ip, &user, &password).await?;
     let mut log: Vec<String> = Vec::new();
     let mut applied = 0usize;
     let mut failed = 0usize;
+    if let Err(e) = ensure_modern_routeros(&ip, &user, &password, &mut log).await {
+        log.push(format!("ERROR: {}", e));
+        return Ok(ApplyResult { ok: false, ssid, applied, failed: 1, log });
+    }
+    let mut session = connect(&ip, &user, &password).await?;
 
     // The router setup script lives ONLY on the backend. We ask it for a
     // setup code bound to this reseller + WiFi settings, then run the one

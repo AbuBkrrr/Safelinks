@@ -7,15 +7,32 @@ Both speak the same vendor-agnostic wire protocol
 `KEY value`-per-line text, documented in `src/routes/agent.js`); only
 the script that speaks it differs per platform.
 
-## MikroTik RouterOS (`SAFELINKS-agent.rsc`)
+## MikroTik RouterOS (`safelinks-setup.rsc`) — one-click
 
-**Status: written against documented RouterOS 7 scripting syntax, not
-yet run against real hardware.** There was no RouterOS available to
-test against in the environment this was built in — validate on a
-spare device or a Cloud Hosted Router (CHR) VM before rolling it out to
-production routers. It manages `/ip hotspot user` directly — RouterOS
-has its own built-in hotspot user database, so no separate
-captive-portal daemon is needed.
+**Status: tested end to end on CHR 7.25.3, 6.49.19 and 6.42.12** (pairing,
+check-in, logins sent from the dashboard, purchase → router login →
+internet, speed limit, pause/resume, reboot). Version-specific commands are
+compiled with `[:parse]` at run time so a menu one version lacks is skipped
+instead of stopping the import; before 6.43 (`output=user` missing) replies
+are saved to a file and read back; before RouterOS 7 (`:rndstr` missing) the
+admin password comes from the one-time script (`__SPAREPASS__`).
+
+**Older than 6.42 (RouterOS 3, 4, 5, early 6):** the installer first moves
+the router to RouterOS 6.49 long-term, MikroTik's free update. The router
+downloads `routeros-<arch>-6.49.19.npk` from download.mikrotik.com (plain
+http, because RouterOS 5 has no https; RouterOS checks MikroTik's package
+signature) and restarts, then normal setup runs. RouterOS 5 and older offer
+only ssh-dss/CBC SSH, so this step uses Telnet (on by default there; the
+setup turns it off afterwards). Tested: 6.42 → 6.49 update installs and the
+router keeps working; on RouterOS 5.26 the Telnet login, version check,
+download and restart all ran, but the lab copy was unlicensed (demo), which
+MikroTik doesn't allow to update, so the installer showed its "licence may
+not allow updates" message. Real RouterBOARDs ship licensed. Hardware that
+can't run RouterOS 6 at all (mipsle, e.g. RB500 series) is told so.
+
+RouterOS 5 can't be supported without the update: it has no https in
+`/tool fetch` (the API key and every customer login would cross the
+internet in clear text) and no `on-error`.
 
 ## OpenWrt / GL.iNet (`safelinks-openwrt.sh`) — one-click
 

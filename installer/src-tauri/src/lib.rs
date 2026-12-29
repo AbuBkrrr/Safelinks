@@ -3,6 +3,7 @@ mod commands;
 mod discover;
 mod fingerprint;
 mod preflight;
+mod ros_telnet;
 mod router;
 mod ssh;
 
