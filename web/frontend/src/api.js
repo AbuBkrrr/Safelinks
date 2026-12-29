@@ -83,6 +83,14 @@ export const api = {
 
   // --- Auth ---
   login: (email, password) => post("/api/auth/login", { email, password }, { auth: false }),
+  login2fa: (ticket, code) => post("/api/auth/2fa", { ticket, code }, { auth: false }),
+  twoFactor: {
+    status: () => get("/api/admin/2fa"),
+    setup: () => post("/api/admin/2fa/setup", {}),
+    enable: (code) => post("/api/admin/2fa/enable", { code }),
+    recovery: (code) => post("/api/admin/2fa/recovery", { code }),
+    disable: (password, code) => post("/api/admin/2fa/disable", { password, code }),
+  },
   signup: (email, password, companyName, phone, securityQuestion, securityAnswer, referralCode) =>
     post("/api/auth/signup", { email, password, companyName, phone, securityQuestion, securityAnswer, referralCode, mkt: (() => { try { return JSON.parse(localStorage.getItem("sl_mkt") || "null") || undefined; } catch (_) { return undefined; } })() }, { auth: false }),
   googleLogin: (idToken) => post("/api/auth/google", { idToken }, { auth: false }),

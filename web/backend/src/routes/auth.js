@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import https from "node:https";
 import { db, id, genCode } from "../db.js";
-import { hashPassword, verifyPassword, signToken, hashAnswer, verifyAnswer } from "../auth.js";
+import { hashPassword, verifyPassword, signToken, hashAnswer, verifyAnswer, authenticate, signPurposeToken, verifyPurposeToken, newTotpSecret, checkTotp, sealSecret, openSecret } from "../auth.js";
 import { json } from "../http.js";
 import { rateLimitByIp, rateLimitByKey } from "../rateLimit.js";
 import { sendEmail } from "../email.js";
@@ -138,7 +138,115 @@ function currencyForPhone(phone) {
   return hit ? hit[1] : null;
 }
 
+function adminSession(admin) {
+  return {
+    token: signToken({ sub: admin.id, role: "super_admin" }), role: "super_admin",
+    user: { id: admin.id, email: admin.email, emailVerified: true, twoFactor: !!admin.totp_enabled },
+  };
+}
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function newRecoveryCodes() {
+  return Array.from({ length: 10 }, () => {
+    const b = randomBytes(8); let c = "";
+    for (let i = 0; i < 8; i++) c += RECOVERY_ALPHABET[b[i] % RECOVERY_ALPHABET.length];
+    return `${c.slice(0, 4)}-${c.slice(4)}`;
+  });
+}
+const normRecovery = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+// Checks a 6-digit app code (once per 30 s window, so a seen code can't be replayed)
+// or a one-time recovery code. Returns true and records the use.
+async function useSecondFactor(admin, code) {
+  const secret = openSecret(admin.totp_secret);
+  const step = secret ? checkTotp(secret, code) : null;
+  if (step != null) {
+    if (admin.totp_last_step != null && step <= Number(admin.totp_last_step)) return false;
+    const r = await db.prepare("UPDATE super_admins SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)").run(step, admin.id, step);
+    return (r.changes || 0) > 0;
+  }
+  const want = normRecovery(code);
+  if (want.length !== 8) return false;
+  let list = []; try { list = JSON.parse(admin.totp_recovery || "[]"); } catch {}
+  const i = list.findIndex((h) => verifyPassword(want, h));
+  if (i < 0) return false;
+  list.splice(i, 1);
+  await db.prepare("UPDATE super_admins SET totp_recovery = ? WHERE id = ?").run(JSON.stringify(list), admin.id);
+  return true;
+}
+
 export function registerAuthRoutes(router) {
+  // ---- Two-step login for the super admin --------------------------------
+  // POST /api/auth/2fa  { ticket, code }  -> session (code = 6 digits from the app, or a recovery code)
+  router.post("/api/auth/2fa", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "login-2fa", { max: 10, windowMs: 15 * 60000 })) return;
+    const t = verifyPurposeToken(body?.ticket, "2fa");
+    if (!t) return json(res, 401, { error: "That took too long. Please log in again." });
+    if (await rateLimitByKey(res, `login-2fa:${t.sub}`, { max: 6, windowMs: 15 * 60000 })) return;
+    const admin = await db.prepare("SELECT * FROM super_admins WHERE id = ?").get(t.sub);
+    if (!admin || !admin.totp_enabled) return json(res, 401, { error: "Please log in again." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 401, { error: "Wrong code. Check the time on your phone and try the newest code." });
+    return json(res, 200, adminSession({ ...admin, totp_enabled: 1 }));
+  });
+
+  const adminOnly = async (req, res) => {
+    const a = authenticate(req, "super_admin");
+    if (!a.ok) { json(res, a.status, { error: a.error }); return null; }
+    const admin = await db.prepare("SELECT * FROM super_admins WHERE id = ?").get(a.user.sub);
+    if (!admin) { json(res, 401, { error: "Please log in again." }); return null; }
+    return admin;
+  };
+  const recoveryLeft = (a) => { try { return JSON.parse(a.totp_recovery || "[]").length; } catch { return 0; } };
+
+  router.get("/api/admin/2fa", async (req, res) => {
+    const admin = await adminOnly(req, res); if (!admin) return;
+    json(res, 200, { enabled: !!admin.totp_enabled, recoveryLeft: recoveryLeft(admin) });
+  });
+
+  // Step 1 of turning it on: a new secret for the authenticator app (not active until confirmed).
+  router.post("/api/admin/2fa/setup", async (req, res) => {
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (admin.totp_enabled) return json(res, 400, { error: "Two-step login is already on." });
+    const secret = newTotpSecret();
+    await db.prepare("UPDATE super_admins SET totp_secret = ?, totp_last_step = NULL WHERE id = ?").run(sealSecret(secret), admin.id);
+    const label = encodeURIComponent(`SafeLinks:${admin.email}`);
+    json(res, 200, { secret, uri: `otpauth://totp/${label}?secret=${secret}&issuer=SafeLinks&algorithm=SHA1&digits=6&period=30` });
+  });
+
+  // Step 2: the first code from the app proves it's set up; returns 10 one-time recovery codes (shown once).
+  router.post("/api/admin/2fa/enable", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-enable", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (admin.totp_enabled) return json(res, 400, { error: "Two-step login is already on." });
+    const secret = openSecret(admin.totp_secret);
+    const step = secret ? checkTotp(secret, body?.code) : null;
+    if (step == null) return json(res, 400, { error: "That code doesn't match. Type the 6 digits the app shows now." });
+    const codes = newRecoveryCodes();
+    await db.prepare("UPDATE super_admins SET totp_enabled = 1, totp_last_step = ?, totp_recovery = ? WHERE id = ?")
+      .run(step, JSON.stringify(codes.map((c) => hashPassword(normRecovery(c)))), admin.id);
+    json(res, 200, { enabled: true, recoveryCodes: codes });
+  });
+
+  // New recovery codes (the old ones stop working). Needs a current code.
+  router.post("/api/admin/2fa/recovery", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-manage", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (!admin.totp_enabled) return json(res, 400, { error: "Two-step login is off." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 400, { error: "Wrong code." });
+    const codes = newRecoveryCodes();
+    await db.prepare("UPDATE super_admins SET totp_recovery = ? WHERE id = ?").run(JSON.stringify(codes.map((c) => hashPassword(normRecovery(c)))), admin.id);
+    json(res, 200, { recoveryCodes: codes });
+  });
+
+  // Turning it off needs both the password and a current code.
+  router.post("/api/admin/2fa/disable", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-manage", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (!admin.totp_enabled) return json(res, 200, { enabled: false });
+    if (!body?.password || !verifyPassword(String(body.password), admin.password_hash)) return json(res, 400, { error: "Wrong password." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 400, { error: "Wrong code." });
+    await db.prepare("UPDATE super_admins SET totp_enabled = 0, totp_secret = NULL, totp_recovery = NULL, totp_last_step = NULL WHERE id = ?").run(admin.id);
+    json(res, 200, { enabled: false });
+  });
+
   // POST /api/auth/login — checks super_admins first, then resellers.
   router.post("/api/auth/login", async (req, res, { body }) => {
     if (await rateLimitByIp(req, res, "login", { max: 10, windowMs: 15 * 60000 })) return;
@@ -150,11 +258,11 @@ export function registerAuthRoutes(router) {
 
     const admin = await db.prepare("SELECT * FROM super_admins WHERE email = ?").get(email);
     if (admin && verifyPassword(password, admin.password_hash)) {
-      const token = signToken({ sub: admin.id, role: "super_admin" });
-      return json(res, 200, {
-        token, role: "super_admin",
-        user: { id: admin.id, email: admin.email, emailVerified: true },
-      });
+      // Two-step login: the password alone only earns a 5-minute ticket for the code screen.
+      if (admin.totp_enabled) {
+        return json(res, 200, { twoFactorRequired: true, ticket: signPurposeToken("2fa", { sub: admin.id }, 300) });
+      }
+      return json(res, 200, adminSession(admin));
     }
 
     const reseller = await db.prepare("SELECT * FROM resellers WHERE email = ?").get(email);

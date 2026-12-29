@@ -9,6 +9,7 @@ import {
   statusColor, timeAgo, formatMoney, CURRENCIES, AttachmentPicker,
 } from "./ui.jsx";
 import { api, fileToBase64, http } from "./api.js";
+import TwoFactorPanel from "./TwoFactorPanel.jsx";
 import MarketingTab from "./MarketingTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
 import { LANGUAGES } from "./i18n.js";
@@ -1213,6 +1214,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
           )}
         </Panel>
       )}
+      {tab === "settings" && <div style={{ marginTop: 16 }}><TwoFactorPanel notify={notify} /></div>}
     </Shell>
   );
 }

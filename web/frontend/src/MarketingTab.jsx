@@ -243,6 +243,7 @@ export default function MarketingTab({ showToast = () => {} }) {
   const [lsum, reloadSummary] = useLoad("/api/admin/marketing/leads/summary");
   const reloadLeads = () => { reloadLeadsList(); reloadSummary(); };
   const [lf, setLf] = useState({ q: "", region: "", wa: "" });
+  const [lim, setLim] = useState(500); // rows shown; "Show more" adds 500
   const [settings] = useLoad("/api/admin/marketing/settings");
   const [nl, setNl] = useState({ label: "", channel: "whatsapp", campaign: "" });
   const [qr, setQr] = useState(null);
@@ -447,9 +448,10 @@ export default function MarketingTab({ showToast = () => {} }) {
                 </div>
                 {rows.length === 0 ? <EmptyRow text={all.length ? "No leads match these filters" : "No leads yet"} /> : (
                 <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                  <thead><tr style={{ textAlign: "left", color: T.sub }}>{["Added", "Name", "Contact", "Where", "WhatsApp", "List / link", "Status", ""].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
-                  <tbody>{rows.slice(0, 500).map((l) => (
+                  <thead><tr style={{ textAlign: "left", color: T.sub }}>{["#", "Added", "Name", "Contact", "Where", "WhatsApp", "List / link", "Status", ""].map((h) => <th key={h} style={{ padding: "6px 8px" }}>{h}</th>)}</tr></thead>
+                  <tbody>{rows.slice(0, lim).map((l, i) => (
                     <tr key={l.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                      <td style={{ padding: 8, color: T.sub, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
                       <td style={{ padding: 8, whiteSpace: "nowrap" }}>{timeAgo(Number(l.created_at))}</td>
                       <td style={{ padding: 8 }}><b>{l.name || <span style={{ color: T.sub, fontWeight: 400 }}>(no name)</span>}</b><div style={{ fontSize: 11.5, color: T.sub }}>{[l.kind, l.company].filter(Boolean).join(" · ")}</div>{l.message && <div style={{ fontSize: 11.5, color: T.sub, maxWidth: 220 }}>"{l.message}"</div>}</td>
                       <td style={{ padding: 8 }}>{l.phone}<div style={{ fontSize: 11.5, color: T.sub }}>{l.email}</div></td>
@@ -471,7 +473,9 @@ export default function MarketingTab({ showToast = () => {} }) {
                         {l.email && <a href={`mailto:${l.email}?subject=SafeLinks`}>Email</a>}
                       </td>
                     </tr>))}</tbody></table>
-                  {rows.length > 500 && <div style={{ fontSize: 12, color: T.sub, marginTop: 8 }}>Showing the first 500. Use the filters or download the CSV for all.</div>}
+                  {rows.length > lim && <div style={{ fontSize: 12, color: T.sub, marginTop: 8, display: "flex", gap: 10, alignItems: "center" }}>Showing 1 to {lim} of {rows.length}.
+                    <Btn size="sm" variant="ghost" onClick={() => setLim(lim + 500)}>Show more</Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => setLim(rows.length)}>Show all</Btn></div>}
                 </div>)}
               </>);
             })()}

@@ -744,6 +744,10 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS extend_voucher_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS referral_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS notify_phone TEXT;
 ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS reseller_trial_days INTEGER DEFAULT 7;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_secret TEXT;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_enabled INTEGER DEFAULT 0;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_recovery TEXT;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_bank_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_number TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_name TEXT;
@@ -952,6 +956,12 @@ export async function ensureSuperAdmin() {
   }
   if (email !== "admin@safelinks.io") {
     await db.prepare("DELETE FROM super_admins WHERE LOWER(email) = 'admin@safelinks.io'").run();
+  }
+  // Lost the phone with the authenticator app? Set ADMIN_2FA_RESET=true on the
+  // server, restart, log in with the password, then remove the variable again.
+  if (process.env.ADMIN_2FA_RESET === "true") {
+    await db.prepare("UPDATE super_admins SET totp_enabled = 0, totp_secret = NULL, totp_recovery = NULL WHERE LOWER(email) = ?").run(email);
+    console.warn("[auth] ADMIN_2FA_RESET=true: two-step login turned off for the super admin. Remove this variable now.");
   }
   return { configured: true, email };
 }
