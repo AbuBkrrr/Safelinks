@@ -17,5 +17,14 @@ find "$ROOT/web/backend/src" -type f ! -name '*.js' ! -name '*.bak*' | while rea
 cp "$ROOT/deploy/cpanel/setup.sh" "$OUT/"
 cp "$ROOT/deploy/cpanel/README.txt" "$OUT/" 2>/dev/null || true
 mkdir -p "$OUT/uploads" "$OUT/tmp"
+# The repository is private, so GitHub release links don't work for resellers:
+# ship the router installer with the server (served at /downloads/...).
+# Put the latest CI build at dist/downloads/safelinks-installer.exe first.
+if [ -f "$ROOT/dist/downloads/safelinks-installer.exe" ]; then
+  mkdir -p "$OUT/downloads" && cp "$ROOT/dist/downloads/safelinks-installer.exe" "$OUT/downloads/"
+  echo "== Included the router installer ($(du -h "$ROOT/dist/downloads/safelinks-installer.exe" | cut -f1))"
+else
+  echo "!! No dist/downloads/safelinks-installer.exe: the Download button will not work on a private repo"
+fi
 ( cd "$ROOT/dist" && zip -qr safelinks-cpanel.zip safelinks-cpanel )
 ls -lh "$ROOT/dist/safelinks-cpanel.zip"

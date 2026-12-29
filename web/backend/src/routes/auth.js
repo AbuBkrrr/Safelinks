@@ -247,6 +247,18 @@ export function registerAuthRoutes(router) {
     json(res, 200, { enabled: false });
   });
 
+  // GET /api/auth/me — who this token belongs to (the router installer uses it to stay signed in).
+  router.get("/api/auth/me", async (req, res) => {
+    const a = authenticate(req);
+    if (!a.ok) return json(res, a.status, { error: a.error });
+    if (a.user.role === "reseller") {
+      const r = await db.prepare("SELECT id, email, company_name, phone, status, email_verified FROM resellers WHERE id = ?").get(a.user.resellerId || a.user.sub);
+      if (!r) return json(res, 401, { error: "Please log in again." });
+      return json(res, 200, { role: "reseller", user: { id: r.id, email: r.email, companyName: r.company_name, phone: r.phone || null, status: r.status, emailVerified: !!r.email_verified } });
+    }
+    return json(res, 200, { role: a.user.role, user: { id: a.user.sub } });
+  });
+
   // POST /api/auth/login — checks super_admins first, then resellers.
   router.post("/api/auth/login", async (req, res, { body }) => {
     if (await rateLimitByIp(req, res, "login", { max: 10, windowMs: 15 * 60000 })) return;
