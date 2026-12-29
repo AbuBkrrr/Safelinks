@@ -270,9 +270,14 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const ttl = 60 * 60000;
     await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
       .run(id("pc"), resellerId, code, "pending", now + ttl, now, JSON.stringify(config));
-    const { apiBase, setupCommand } = await import("./setup.js");
+    const { apiBase, setupCommand, openwrtCommand } = await import("./setup.js");
     const api = apiBase(req);
-    json(res, 201, { code, expiresAt: now + ttl, ssid: config.ssid, setupUrl: `${api}/api/setup/${code}.rsc`, command: setupCommand(api, code) });
+    json(res, 201, {
+      code, expiresAt: now + ttl, ssid: config.ssid,
+      setupUrl: `${api}/api/setup/${code}.rsc`, command: setupCommand(api, code),
+      // OpenWrt / GL.iNet: same code, shell version of the setup.
+      openwrtUrl: `${api}/api/setup/${code}.sh`, openwrtCommand: openwrtCommand(api, code),
+    });
   });
 
   router.get("/api/reseller/pairing-codes/:code", async (req, res, { params }) => {
@@ -283,7 +288,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       return json(res, 200, { status: "expired" });
     }
     if (pc.status === "used") {
-      const rt = await db.prepare("SELECT router_id, model, firmware FROM routers WHERE router_id = ?").get(pc.router_id);
+      const rt = await db.prepare("SELECT router_id, model, firmware, platform FROM routers WHERE router_id = ?").get(pc.router_id);
       return json(res, 200, { status: "used", router: rt });
     }
     json(res, 200, { status: "pending", expiresAt: pc.expires_at });

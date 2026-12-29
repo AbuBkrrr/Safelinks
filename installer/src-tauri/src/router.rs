@@ -21,7 +21,25 @@ impl client::Handler for AcceptAllKeys {
     }
 }
 
+/// MikroTik logs in as "admin", OpenWrt / GL.iNet as "root". A reseller
+/// should not have to know which, so "admin" falls back to "root".
 async fn connect(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAllKeys>, String> {
+    match connect_as(ip, user, password).await {
+        Ok(s) => Ok(s),
+        Err(e) if user == "admin" && e.starts_with("Authentication rejected") => {
+            connect_as(ip, "root", password).await.map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// "openwrt" or "mikrotik", read from the router itself.
+async fn detect_platform(session: &mut Handle<AcceptAllKeys>) -> &'static str {
+    let out = exec_raw(session, "cat /etc/openwrt_release").await.unwrap_or_default();
+    if out.contains("DISTRIB_ID") { "openwrt" } else { "mikrotik" }
+}
+
+async fn connect_as(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAllKeys>, String> {
     let addr = format!("{}:22", ip);
     let mut preferred = russh::Preferred::default();
     preferred.kex = std::borrow::Cow::Borrowed(&[
@@ -297,8 +315,12 @@ pub async fn installer_router_test_ssh(
     password: String,
 ) -> Result<TestSshResult, String> {
     let mut session = connect(&ip, &user, &password).await?;
-    let identity = exec(&mut session, "/system identity print").await?;
-    let resource = exec(&mut session, "/system resource print").await?;
+    let (identity, resource) = if detect_platform(&mut session).await == "openwrt" {
+        let rel = exec_raw(&mut session, "cat /etc/openwrt_release; cat /tmp/sysinfo/model 2>/dev/null").await.unwrap_or_default();
+        (format!("OpenWrt router ({})", exec_raw(&mut session, "uci -q get system.@system[0].hostname").await.unwrap_or_default().trim()), rel)
+    } else {
+        (exec(&mut session, "/system identity print").await?, exec(&mut session, "/system resource print").await?)
+    };
     let _ = session
         .disconnect(russh::Disconnect::ByApplication, "", "")
         .await;
@@ -347,7 +369,9 @@ pub async fn installer_router_apply_config(
         let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
         return Ok(ApplyResult { ok: false, ssid, applied, failed, log });
     }
-    let (code, command) = match request_setup_command(&auth, &ssid, &wifi_password, admin_mac.as_deref().unwrap_or("")).await {
+    let platform = detect_platform(&mut session).await;
+    log.push(format!("Router type: {}", if platform == "openwrt" { "OpenWrt / GL.iNet" } else { "MikroTik" }));
+    let (code, command) = match request_setup_command(&auth, &ssid, &wifi_password, admin_mac.as_deref().unwrap_or(""), platform).await {
         Ok(v) => v,
         Err(e) => {
             failed = 1;
@@ -356,6 +380,25 @@ pub async fn installer_router_apply_config(
             return Ok(ApplyResult { ok: false, ssid, applied, failed, log });
         }
     };
+    if platform == "openwrt" {
+        // OpenWrt keeps its settings (no reset): the script runs to the end
+        // over this connection and prints DONE.
+        log.push(format!("Setup code {} created. Setting up the router (about a minute)...", code));
+        let out = exec_raw(&mut session, &command).await.unwrap_or_else(|e| format!("(connection closed: {})", e));
+        let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
+        for line in out.lines().filter(|l| l.contains("SAFE_Links")).take(12) { log.push(line.trim().to_string()); }
+        if out.contains("SAFE_Links: DONE") && wait_for_pairing(&auth, &code, 60).await {
+            applied = 1;
+            log.push("SUCCESS: router configured, paired and serving the portal.".to_string());
+        } else {
+            failed = 1;
+            if !out.contains("SAFE_Links") {
+                log.push("The router could not download the setup. Is its internet (WAN) cable plugged in?".to_string());
+                for line in out.lines().filter(|l| !l.trim().is_empty()).take(6) { log.push(line.trim().to_string()); }
+            }
+        }
+        return Ok(ApplyResult { ok: failed == 0, ssid, applied, failed, log });
+    }
     log.push(format!("Setup code {} created. Resetting the router and setting it up...", code));
     // The reset drops this connection; that is expected.
     let out = exec_raw(&mut session, &command).await.unwrap_or_else(|e| format!("(connection closed: {})", e));
@@ -523,7 +566,7 @@ pub async fn installer_save_rsc(
     if auth.is_empty() {
         return Err("Sign in first: the setup command is created by your SAFE_Links account.".into());
     }
-    let (code, command) = request_setup_command(&auth, &ssid, &wifi_password, &admin_mac).await?;
+    let (code, command) = request_setup_command(&auth, &ssid, &wifi_password, &admin_mac, "mikrotik").await?;
     let body = format!(
         "SAFE_Links router setup (code {}, valid 60 minutes)\r\n\r\nOpen Winbox > New Terminal on the MikroTik and paste this ONE line:\r\n\r\n{}\r\n",
         code, command
@@ -545,6 +588,7 @@ async fn request_setup_command(
     ssid: &str,
     wifi_password: &str,
     admin_mac: &str,
+    platform: &str,
 ) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -563,6 +607,11 @@ async fn request_setup_command(
         return Err(body.get("error").and_then(|v| v.as_str()).unwrap_or("request failed").to_string());
     }
     let code = body.get("code").and_then(|v| v.as_str()).ok_or("no code in response")?.to_string();
+    if platform == "openwrt" {
+        let cmd = body.get("openwrtCommand").and_then(|v| v.as_str())
+            .ok_or("SAFE_Links has not been updated for OpenWrt routers yet")?.to_string();
+        return Ok((code, cmd));
+    }
     let url = body.get("setupUrl").and_then(|v| v.as_str()).ok_or("no setupUrl in response")?.to_string();
     // Download the setup script to the router, wipe its old settings and run
     // the script as the router starts up clean. Works the same on a new

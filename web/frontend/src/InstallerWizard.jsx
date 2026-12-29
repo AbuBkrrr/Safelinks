@@ -6,7 +6,7 @@ import LanAutoPair from "./LanAutoPair.jsx";
 // Apps are built by CI from source and published as the latest GitHub release.
 const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "https://github.com/AbuBkrrr/Safelinks/releases/latest/download";
 
-const MODELS = ["MikroTik hAP ac2", "MikroTik hAP ac3", "Ubiquiti EdgeRouter X", "TP-Link ER605", "Generic OpenWRT device"];
+const MODELS = ["MikroTik hAP ac2", "MikroTik hAP ac3", "GL.iNet (OpenWrt)", "Generic OpenWrt device", "TP-Link Omada", "Ubiquiti UniFi", "Ruijie / Reyee"];
 
 /* Two real paths, not a simulation of either:
  *
@@ -43,8 +43,8 @@ function ModePicker({ onPick }) {
         <div style={{ fontWeight: 700, fontSize: 14.5 }}>Add a router</div>
       </div>
       <div onClick={() => onPick("pairing")} style={{ border: `1.5px solid ${T.primary}`, borderRadius: 10, padding: 14, marginBottom: 10, cursor: "pointer" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5, color: T.primary }}><Zap size={15} /> Pair automatically (MikroTik)</div>
-        <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>Recommended. You'll get a 6-character code to type into the router once — nothing else. The router reports its own model and firmware.</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5, color: T.primary }}><Zap size={15} /> Pair automatically (MikroTik, OpenWrt, GL.iNet)</div>
+        <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>Recommended. Plug the router into this computer and click once. SafeLinks recognises the brand and sets it up by itself.</div>
       </div>
       <div onClick={() => onPick("manual")} style={{ border: `1.5px solid ${T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5 }}><Keyboard size={15} /> Enter details manually</div>
@@ -213,7 +213,7 @@ function PairingFlow({ onComplete, onBack }) {
       {status === "pending" && (
         <div>
           <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 20, textAlign: "center" }}>
-            Click <b>Pair automatically</b> below. The desktop installer will launch and pair your router in seconds.
+            Click <b>Pair automatically</b> below. The desktop installer will launch, recognise your router (MikroTik, OpenWrt or GL.iNet) and set it up.
           </div>
 
           <Btn
@@ -221,7 +221,7 @@ function PairingFlow({ onComplete, onBack }) {
             onClick={fireInstallerDeepLink}
             style={{ width: "100%", justifyContent: "center", padding: "12px 0", marginBottom: 14 }}
           >
-            {configuringRouter ? <><Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> Launching installer…</> : "Pair automatically (MikroTik)"}
+            {configuringRouter ? <><Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> Launching installer…</> : "Pair automatically"}
           </Btn>
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, color: T.sub, fontSize: 11.5, marginBottom: 16 }}>

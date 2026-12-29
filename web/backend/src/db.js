@@ -761,6 +761,7 @@ ALTER TABLE resellers ADD COLUMN IF NOT EXISTS happy_hour_pct REAL DEFAULT 0;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS daily_summary INTEGER DEFAULT 1;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS last_summary_day TEXT;
 ALTER TABLE routers ADD COLUMN IF NOT EXISTS alerted_offline_at BIGINT;
+ALTER TABLE routers ADD COLUMN IF NOT EXISTS platform TEXT DEFAULT 'mikrotik';
 ALTER TABLE pending_activations ADD COLUMN IF NOT EXISTS client_ip TEXT;
 
 CREATE TABLE IF NOT EXISTS router_metrics (

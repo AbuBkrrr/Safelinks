@@ -11,6 +11,7 @@ import { db } from "../db.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = join(here, "..", "..", "router-scripts", "safelinks-setup.rsc");
+const OPENWRT_PATH = join(here, "..", "..", "router-scripts", "safelinks-openwrt.sh");
 
 // Hosts a customer must reach BEFORE paying.
 const GATEWAY_HOSTS = [
@@ -45,8 +46,35 @@ export function portalBase() {
   return (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
 }
 
+// Shell double-quoted string: escape \ " $ ` and drop control chars.
+export const shq = (v) => String(v ?? "").replace(/[\x00-\x1f]/g, "").replace(/[\\"$`]/g, (c) => "\\" + c);
+
+// The same one line for OpenWrt / GL.iNet routers (run over SSH).
+export function openwrtCommand(apiUrl, code) {
+  return `wget -qO /tmp/safelinks.sh --no-check-certificate "${apiUrl}/api/setup/${code}.sh" && sh /tmp/safelinks.sh`;
+}
+
 export function setupCommand(apiUrl, code) {
   return `/tool fetch url="${apiUrl}/api/setup/${code}.rsc" dst-path=safelinks-setup.rsc check-certificate=no; :delay 2s; /import safelinks-setup.rsc`;
+}
+
+function scriptHosts(api, portal) {
+  const hosts = new Set([new URL(api).hostname, new URL(portal).hostname, ...GATEWAY_HOSTS]);
+  const portalHost = new URL(portal).hostname;
+  if (portalHost.startsWith("www.")) hosts.add(portalHost.slice(4));
+  return [...hosts].filter((h) => /^[a-z0-9.-]+$/i.test(h) && h.includes(".")).join(",");
+}
+
+export async function buildOpenwrtScript(req, pc) {
+  let cfg = {};
+  try { cfg = JSON.parse(pc.config || "{}"); } catch (_) {}
+  const api = apiBase(req), portal = portalBase();
+  const vals = {
+    API: api, PORTAL: portal, RID: pc.reseller_id, CODE: pc.code,
+    SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
+    ADMINMAC: cfg.adminMac || "", HOSTS: scriptHosts(api, portal),
+  };
+  return readFileSync(OPENWRT_PATH, "utf8").replace(/__([A-Z]+)__/g, (m, k) => (k in vals ? shq(vals[k]) : m));
 }
 
 export async function buildSetupScript(req, pc) {
@@ -93,15 +121,17 @@ export function registerSetupRoutes(router) {
   });
 
   router.get("/api/setup/:file", async (req, res, { params }) => {
-    const code = String(params.file || "").replace(/\.rsc$/i, "").trim().toUpperCase();
+    const sh = /\.sh$/i.test(String(params.file || ""));
+    const code = String(params.file || "").replace(/\.(rsc|sh)$/i, "").trim().toUpperCase();
     const pc = await db.prepare("SELECT * FROM pairing_codes WHERE code = ?").get(code);
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     // A failed fetch must still be a valid script that explains itself.
     if (!pc || pc.status === "used" || Number(pc.expires_at) < Date.now()) {
       res.writeHead(410);
-      return res.end(':put "SAFE_Links: this setup code is invalid or expired. Create a new one in your dashboard."\n');
+      const msg = "SAFE_Links: this setup code is invalid or expired. Create a new one in your dashboard.";
+      return res.end(sh ? `echo "${msg}"; exit 1\n` : `:put "${msg}"\n`);
     }
     res.writeHead(200);
-    res.end(await buildSetupScript(req, pc));
+    res.end(sh ? await buildOpenwrtScript(req, pc) : await buildSetupScript(req, pc));
   });
 }

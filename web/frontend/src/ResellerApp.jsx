@@ -977,7 +977,7 @@ export default function ResellerApp({ session, onExit, notify }) {
             <div key={rt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "11px 4px", borderBottom: `1px solid ${T.border}` }}>
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13, fontFamily: "monospace" }}>{rt.router_id}</div>
-                <div style={{ fontSize: 11.5, color: T.sub }}>{rt.model} · {rt.firmware} · last check-in {timeAgo(rt.last_check_in)} · {rt.pendingCommands} command(s) pending</div>
+                <div style={{ fontSize: 11.5, color: T.sub }}>{({ openwrt: "OpenWrt / GL.iNet", omada: "TP-Link Omada", unifi: "Ubiquiti UniFi", ruijie: "Ruijie / Reyee" })[rt.platform] || "MikroTik"} · {rt.model} · {rt.firmware} · last check-in {timeAgo(rt.last_check_in)} · {rt.pendingCommands} command(s) pending</div>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Badge tone={statusColor(rt.status)}>{rt.status}</Badge>

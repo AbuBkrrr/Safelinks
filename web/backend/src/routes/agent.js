@@ -248,6 +248,7 @@ export function registerAgentRoutes(router) {
     }
     const adminPass = /^[A-Za-z0-9]{12,64}$/.test(String(body.admin_pass || "")) ? String(body.admin_pass) : null;
     const routerId = existing ? existing.router_id : `RTR-${resellerId.slice(-4).toUpperCase()}-${genCode(3)}`;
+    const platform = ["openwrt", "omada", "unifi", "ruijie"].includes(String(body.platform)) ? String(body.platform) : "mikrotik";
     if (existing) {
       await db.prepare("UPDATE routers SET reseller_id=?, api_key_hash=?, api_key=?, model=?, firmware=?, last_check_in=?, status='online' WHERE router_id=?")
         .run(resellerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, routerId);
@@ -258,6 +259,7 @@ export function registerAgentRoutes(router) {
         .run(id("rt"), resellerId, routerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, "online", hw || null);
       if (adminPass) await db.prepare("UPDATE routers SET admin_pass = ? WHERE router_id = ?").run(adminPass, routerId);
     }
+    await db.prepare("UPDATE routers SET platform = ? WHERE router_id = ?").run(platform, routerId);
     await db.prepare("INSERT INTO installations (id,reseller_id,router_id,ip,location,status,time) VALUES (?,?,?,?,?,?,?)")
       .run(id("i"), resellerId, routerId, body.ip || null, body.identity || null, "completed", now);
     await db.prepare("UPDATE pairing_codes SET status = 'used', router_id = ?, used_at = ? WHERE id = ?").run(routerId, now, pc.id);
@@ -291,10 +293,9 @@ export function registerAgentRoutes(router) {
   // just plain-text in and out instead of JSON, for the RouterOS agent.
   // body (form-encoded): router_id, api_key
   router.post("/api/agent/checkin", async (req, res, { body }) => {
-    // A legitimate router calls this every 30s (~30/15min). 120/15min/IP
-    // comfortably covers several routers sharing one NAT'd IP while
-    // still catching a flood.
-    if (await rateLimitByIp(req, res, "agent-checkin", { max: 120, windowMs: 15 * 60000, respond: "text" })) return;
+    // A router checks in every 15s (60/15min). 600/15min/IP covers ten
+    // routers sharing one NAT'd IP while still catching a flood.
+    if (await rateLimitByIp(req, res, "agent-checkin", { max: 600, windowMs: 15 * 60000, respond: "text" })) return;
     const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
     if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
 
@@ -323,7 +324,9 @@ export function registerAgentRoutes(router) {
   // POST /api/agent/commands/:id/ack
   // body (form-encoded): router_id, api_key, status (executed|failed), detail?
   router.post("/api/agent/commands/:id/ack", async (req, res, { params, body }) => {
-    if (await rateLimitByIp(req, res, "agent-checkin", { max: 120, windowMs: 15 * 60000, respond: "text" })) return;
+    // One ack per command: a freshly paired router confirms every active
+    // login at once, so acks get their own, larger allowance.
+    if (await rateLimitByIp(req, res, "agent-ack", { max: 3000, windowMs: 15 * 60000, respond: "text" })) return;
     const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
     if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
     if (!["executed", "failed"].includes(body.status)) return err(res, 400, "status must be executed or failed");

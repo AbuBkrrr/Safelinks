@@ -17,6 +17,27 @@ production routers. It manages `/ip hotspot user` directly — RouterOS
 has its own built-in hotspot user database, so no separate
 captive-portal daemon is needed.
 
+## OpenWrt / GL.iNet (`safelinks-openwrt.sh`) — one-click
+
+**Status: tested end to end on OpenWrt 24.10.8 (x86 VM):** setup over SSH,
+pairing, unpaid phone redirected to the portal, purchase, router login,
+plan speed limit measured (~11 Mbps on a 10 Mbps plan), pause/resume
+cut-off, and survival of a reboot with remaining time kept.
+
+Served filled-in by `GET /api/setup/<CODE>.sh`; the installer detects
+OpenWrt (`/etc/openwrt_release`, user `root`) and runs:
+
+```sh
+wget -qO /tmp/safelinks.sh --no-check-certificate "<API>/api/setup/<CODE>.sh" && sh /tmp/safelinks.sh
+```
+
+No extra packages: nftables (OpenWrt 22.03+) holds back unpaid phones and
+sends their web traffic to the portal; uhttpd on port 2080 is the router's
+login page; a procd service checks in every 15 s with the same protocol as
+MikroTik. Time limits live in the firewall (they expire on the router even
+offline). Not enforced on OpenWrt yet: per-plan data caps. GL.iNet models
+still on firmware based on OpenWrt 21.02 (iptables) need a firmware update.
+
 ## Generic Linux — OpenWRT, EdgeOS, any Debian/Ubuntu gateway (`SAFELINKS-agent-linux.sh`)
 
 **Status: registration and check-in genuinely tested end-to-end**
