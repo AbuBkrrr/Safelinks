@@ -13,6 +13,7 @@ import TwoFactorPanel from "./TwoFactorPanel.jsx";
 import AnnouncementsPanel from "./AnnouncementsPanel.jsx";
 import MarketingTab from "./MarketingTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
+import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
 import { LANGUAGES } from "./i18n.js";
 import { dt } from "./dashboardI18n.js";
 
@@ -147,7 +148,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const monitoring = useResource(() => api.admin.monitoring(), []);
   const licensePayments = useResource(() => api.admin.licensePayments(), [], (r) => r.licensePayments);
   const support = useResource(() => api.admin.support(), [], (r) => r.tickets);
-  const notifications = useResource(() => api.admin.notifications(), [], (r) => r.notifications);
+  const notifications = usePollingResource(() => api.admin.notifications(), [], (r) => r.notifications, 15000);
   const settingsRes = useResource(() => api.admin.settings(), []);
   const referrals = useResource(() => api.admin.referrals(), []);
   const keySummary = useResource(() => api.admin.productKeySummary(), [], (r) => r.batches);
@@ -432,6 +433,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       notifications={notifications.data} dashboardLang={dashboardLang}>
 
       <VerificationWarning />
+      <SpokenAlerts notifications={notifications.data} />
       {tab === "overview" && (
         <>
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
@@ -1130,7 +1132,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
 
       {tab === "notifications" && <div style={{ marginBottom: 16 }}><AnnouncementsPanel resellers={resellers.data || []} notify={notify} /></div>}
       {tab === "notifications" && (
-        <Panel title="Notification center" action={<Btn size="sm" variant="ghost" onClick={markAllRead}>{dt(dashboardLang, "markAllRead")}</Btn>}>
+        <Panel title="Notification center" action={<span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}><SoundToggle /><Btn size="sm" variant="ghost" onClick={markAllRead}>{dt(dashboardLang, "markAllRead")}</Btn></span>}>
           {notifications.loading ? <Loading /> : (notifications.data || []).length === 0 ? <EmptyRow text="You're all caught up." /> : (
             notifications.data.slice().sort((a, b) => b.time - a.time).map((n) => (
               <div key={n.id} onClick={() => onNotificationClick(n)}

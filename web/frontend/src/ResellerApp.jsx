@@ -14,6 +14,7 @@ import {
 } from "./ui.jsx";
 import { api, fileToBase64 } from "./api.js";
 import { useResource, usePollingResource } from "./hooks.js";
+import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
 import { useOfflineResource } from "./offline/useOfflineResource.js";
 import { SyncProvider, useSyncStatus, queueOfflineAction } from "./offline/syncContext.jsx";
 import { getPendingBlob, deletePendingBlob } from "./offline/offlineStore.js";
@@ -180,7 +181,7 @@ export default function ResellerApp({ session, onExit, notify }) {
   const bankInfo = useResource(() => api.reseller.platformBankInfo(), []);
   const support = useOfflineResource(() => api.reseller.support(), "support", [], (r) => r.tickets);
   const customerSupport = useOfflineResource(() => api.reseller.customerSupport(), "customerSupport", [], (r) => r.tickets);
-  const notifications = useResource(() => api.reseller.notifications(), [], (r) => r.notifications);
+  const notifications = usePollingResource(() => api.reseller.notifications(), [], (r) => r.notifications, 15000);
   const referrals = useResource(() => api.reseller.referrals(), []);
 
   const openTickets = (support.data || []).filter((t) => t.status === "open").length;
@@ -725,6 +726,7 @@ export default function ResellerApp({ session, onExit, notify }) {
         </div>
       )}
 
+      <SpokenAlerts notifications={notifications.data} />
       <VerifyAccount notify={notify} />
 
       {(() => {
@@ -1586,7 +1588,7 @@ export default function ResellerApp({ session, onExit, notify }) {
         </>
       )}
       {tab === "notifications" && (
-        <Panel title="Notification center" action={<Btn size="sm" variant="ghost" onClick={markAllNotificationsRead}>{dt(dashboardLang, "markAllRead")}</Btn>}>
+        <Panel title="Notification center" action={<span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}><SoundToggle /><Btn size="sm" variant="ghost" onClick={markAllNotificationsRead}>{dt(dashboardLang, "markAllRead")}</Btn></span>}>
           {notifications.loading ? <Loading /> : (notifications.data || []).length === 0 ? <EmptyRow text="You're all caught up." /> : (
             notifications.data.slice().sort((a, b) => b.time - a.time).map((n) => (
               <div key={n.id} onClick={() => onNotificationClick(n)}

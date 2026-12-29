@@ -86,8 +86,19 @@ export async function fulfillVoucherPayment(paymentRow, verified) {
   }
   await afterPaidPurchase(resellerId, customer, paymentRow.amount, plan);
 
+  // A customer's first paid purchase from this reseller is announced as a new client.
+  let firstTime = false;
+  try {
+    const ph = paymentRow.customer_phone || null, cid = customer?.id || null;
+    if (ph || cid) {
+      const prev = await db.prepare(`SELECT COUNT(*) AS n FROM payments WHERE reseller_id = ? AND status = 'paid' AND user_type <> 'reseller'
+          AND (reference IS DISTINCT FROM ?) AND (${[cid && "customer_id = ?", ph && "customer_phone = ?"].filter(Boolean).join(" OR ")})`)
+        .get(resellerId, paymentRow.reference || null, ...[cid, ph].filter(Boolean));
+      firstTime = Number(prev?.n || 0) === 0;
+    }
+  } catch (_) {}
   await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
-    .run(id("n"), `reseller:${resellerId}`, "payment", "New sale",
+    .run(id("n"), `reseller:${resellerId}`, "payment", firstTime ? "New client" : "New sale",
       `${naira(paymentRow.amount)} - ${plan?.name || "plan"} for ${paymentRow.customer_name || paymentRow.customer_phone || "a customer"}.`, now, 0, "vouchers");
   return { voucherId: v.id, username: v.username, password: v.password, expiresAt: v.expires_at };
 }
