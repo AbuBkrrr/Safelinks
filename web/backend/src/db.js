@@ -744,6 +744,8 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS extend_voucher_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS referral_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS notify_phone TEXT;
 ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS reseller_trial_days INTEGER DEFAULT 7;
+CREATE TABLE IF NOT EXISTS announcements (id TEXT PRIMARY KEY, title TEXT NOT NULL, message TEXT, audience TEXT NOT NULL DEFAULT 'all', reseller_id TEXT, sent_count INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_notifications_ref ON notifications (ref_id);
 ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_secret TEXT;
 ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_enabled INTEGER DEFAULT 0;
 ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_recovery TEXT;
