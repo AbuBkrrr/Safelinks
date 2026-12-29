@@ -727,53 +727,6 @@ export function registerSuperAdminRoutes(router) {
     json(res, 200, { ok: true });
   });
 
-  // ---- Announcements: one message from you into every chosen reseller's Notifications ----
-  const AUDIENCES = { all: "All resellers", active: "Active resellers", pending: "Resellers who haven't paid yet", one: "One reseller" };
-  router.get("/api/admin/announcements", async (req, res) => {
-    if (!requireSuperAdmin(req, res)) return;
-    const rows = await db.prepare(`SELECT a.*, r.company_name,
-        (SELECT COUNT(*) FROM notifications n WHERE n.ref_id = a.id AND n.type = 'announcement' AND n.read = 1) AS read_count
-      FROM announcements a LEFT JOIN resellers r ON r.id = a.reseller_id ORDER BY a.created_at DESC LIMIT 100`).all();
-    json(res, 200, { announcements: rows, audiences: AUDIENCES });
-  });
-
-  router.post("/api/admin/announcements", async (req, res, { body }) => {
-    if (!requireSuperAdmin(req, res)) return;
-    const title = String(body?.title || "").trim().slice(0, 120);
-    const message = String(body?.message || "").trim().slice(0, 2000);
-    const audience = AUDIENCES[body?.audience] ? body.audience : "all";
-    if (!title) return json(res, 400, { error: "Give the announcement a title" });
-    let targets;
-    if (audience === "one") {
-      if (!body?.resellerId) return json(res, 400, { error: "Pick the reseller" });
-      targets = await db.prepare("SELECT id FROM resellers WHERE id = ?").all(String(body.resellerId));
-    } else if (audience === "all") {
-      targets = await db.prepare("SELECT id FROM resellers").all();
-    } else {
-      targets = await db.prepare("SELECT id FROM resellers WHERE status = ?").all(audience);
-    }
-    if (!targets.length) return json(res, 400, { error: "No resellers match that choice" });
-    const annId = id("ann"), now = Date.now();
-    await db.prepare("INSERT INTO announcements (id,title,message,audience,reseller_id,sent_count,created_at) VALUES (?,?,?,?,?,?,?)")
-      .run(annId, title, message, audience, audience === "one" ? String(body.resellerId) : null, targets.length, now);
-    for (let i = 0; i < targets.length; i += 200) {
-      const chunk = targets.slice(i, i + 200);
-      const vals = chunk.map(() => "(?,?,?,?,?,?,?,?,?)").join(",");
-      const args = chunk.flatMap((t) => [id("n"), `reseller:${t.id}`, "announcement", title, message, now, 0, null, annId]);
-      await db.prepare(`INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab,ref_id) VALUES ${vals}`).run(...args);
-    }
-    json(res, 201, { ok: true, id: annId, sent: targets.length });
-  });
-
-  // Withdraw: removes it from every reseller's Notifications too.
-  router.delete("/api/admin/announcements/:id", async (req, res, { params }) => {
-    if (!requireSuperAdmin(req, res)) return;
-    await db.prepare("DELETE FROM notifications WHERE ref_id = ? AND type = 'announcement'").run(params.id);
-    const r = await db.prepare("DELETE FROM announcements WHERE id = ?").run(params.id);
-    if (!r.changes) return json(res, 404, { error: "Announcement not found" });
-    json(res, 200, { ok: true });
-  });
-
   router.get("/api/admin/notifications", async (req, res) => {
     if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare("SELECT * FROM notifications WHERE scope = 'super_admin' ORDER BY time DESC").all();

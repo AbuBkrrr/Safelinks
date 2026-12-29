@@ -10,7 +10,6 @@ import {
 } from "./ui.jsx";
 import { api, fileToBase64, http } from "./api.js";
 import TwoFactorPanel from "./TwoFactorPanel.jsx";
-import AnnouncementsPanel from "./AnnouncementsPanel.jsx";
 import MarketingTab from "./MarketingTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
 import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
@@ -1130,7 +1129,6 @@ export default function SuperAdminApp({ session, onExit, notify }) {
         </Panel>
       )}
 
-      {tab === "notifications" && <div style={{ marginBottom: 16 }}><AnnouncementsPanel resellers={resellers.data || []} notify={notify} /></div>}
       {tab === "notifications" && (
         <Panel title="Notification center" action={<span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}><SoundToggle /><Btn size="sm" variant="ghost" onClick={markAllRead}>{dt(dashboardLang, "markAllRead")}</Btn></span>}>
           {notifications.loading ? <Loading /> : (notifications.data || []).length === 0 ? <EmptyRow text="You're all caught up." /> : (

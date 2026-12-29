@@ -39,17 +39,15 @@ function say(text) {
   s.speak(u);
 }
 
-// Turns a notification into a short sentence that reads well aloud.
+// What gets said: only what happened (the notification's title), never amounts or names.
 export function phrase(n) {
-  const clean = (t) => String(t || "")
-    .replace(/(?:₦|NGN\s?)\s?([\d,]+(?:\.\d+)?)/g, "$1 naira")
-    .replace(/\$\s?([\d,]+(?:\.\d+)?)/g, "$1 dollars")
+  const title = String(n.title || "")
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
-    .replace(/\s+-\s+/g, ", ").replace(/\s+/g, " ").trim();
-  const title = clean(n.title), msg = clean(n.message).slice(0, 180);
-  if (/^new sale$/i.test(n.title)) return `Payment received. ${msg}`;
-  if (/^new client$/i.test(n.title)) return `New client! ${msg}`;
-  return msg ? `${title}. ${msg}` : title;
+    .replace(/\s+[\u2014-]\s+/g, ". ").replace(/\s+/g, " ").trim();
+  if (/^new sale$/i.test(title)) return "Payment received.";
+  if (/^new client$/i.test(title)) return "New client!";
+  if (/^email needs to be sent manually/i.test(title)) return "An email needs to be sent by hand.";
+  return title || "New notification.";
 }
 
 export function SoundToggle() {
@@ -65,7 +63,7 @@ export function SoundToggle() {
       <Btn size="sm" variant="ghost" onClick={flip} title="Read new notifications out loud">
         {on ? <Volume2 size={14} /> : <VolumeX size={14} />} {on ? "Spoken alerts on" : "Spoken alerts off"}
       </Btn>
-      {on && <Btn size="sm" variant="ghost" onClick={() => { chime(); setTimeout(() => say("Payment received. 300 naira, 1 Day, for Amina."), 700); }}>Test</Btn>}
+      {on && <Btn size="sm" variant="ghost" onClick={() => { chime(); setTimeout(() => say("Payment received."), 700); }}>Test</Btn>}
     </span>
   );
 }

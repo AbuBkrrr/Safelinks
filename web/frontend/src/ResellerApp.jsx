@@ -6,7 +6,6 @@ import {
   DollarSign, Key, Smartphone, LifeBuoy, Plus, Trash2, Pause, Play, Save,
   RotateCw, ChevronRight, Clock, CreditCard, TrendingUp, MessageSquare,
   CheckCircle2, XCircle, Lock, Wifi, Bell, AlertCircle, Gift, Copy, Phone,
-  Megaphone,
 } from "lucide-react";
 import {
   T, Shell, Panel, StatCard, Badge, Btn, Field, inputStyle, EmptyRow, Loading,
@@ -728,23 +727,6 @@ export default function ResellerApp({ session, onExit, notify }) {
 
       <SpokenAlerts notifications={notifications.data} />
       <VerifyAccount notify={notify} />
-
-      {(() => {
-        // Newest unread announcement from SafeLinks, as a banner until it's read.
-        const a = (notifications.data || []).filter((n) => n.type === "announcement" && !n.read).sort((x, y) => y.time - x.time)[0];
-        if (!a || tab === "notifications") return null;
-        return (
-          <div style={{ background: `${T.primary}12`, border: `1px solid ${T.primary}44`, borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", gap: 12, alignItems: "flex-start" }}>
-            <Megaphone size={18} color={T.primary} style={{ marginTop: 2, flexShrink: 0 }} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: 13.5, color: T.ink }}>{a.title}</div>
-              {a.message && <div style={{ fontSize: 13, color: T.ink, marginTop: 2, whiteSpace: "pre-wrap" }}>{a.message}</div>}
-              <div style={{ fontSize: 11, color: T.sub, marginTop: 4 }}>Announcement from SafeLinks · {timeAgo(a.time)}</div>
-            </div>
-            <Btn size="sm" variant="ghost" onClick={() => onNotificationClick(a)}>Got it</Btn>
-          </div>
-        );
-      })()}
 
       {tab === "vouchers" && (
         <Panel title="Generate Vouchers" style={{ marginBottom: 14 }}>
@@ -1597,11 +1579,11 @@ export default function ResellerApp({ session, onExit, notify }) {
                   cursor: n.action_tab ? "pointer" : "default",
                 }}>
                 <div style={{ width: 30, height: 30, borderRadius: 8, background: `${T.primary}18`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                  {n.type === "announcement" ? <Megaphone size={14} color={T.primary} /> : n.type === "payment_confirmation" ? <Inbox size={14} color={T.primary} /> : n.type === "support_ticket" ? <MessageSquare size={14} color={T.primary} /> : n.type === "referral" ? <Gift size={14} color={T.primary} /> : <AlertCircle size={14} color={T.warning} />}
+                  {n.type === "payment_confirmation" ? <Inbox size={14} color={T.primary} /> : n.type === "support_ticket" ? <MessageSquare size={14} color={T.primary} /> : n.type === "referral" ? <Gift size={14} color={T.primary} /> : <AlertCircle size={14} color={T.warning} />}
                 </div>
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13.5, color: T.ink }}>{n.type === "announcement" && <span style={{ fontSize: 10.5, fontWeight: 700, color: T.primary, background: `${T.primary}15`, borderRadius: 4, padding: "1px 6px", marginRight: 6 }}>ANNOUNCEMENT</span>}{n.title}</div>
-                  <div style={{ fontSize: 12.5, color: T.sub, whiteSpace: n.type === "announcement" ? "pre-wrap" : undefined }}>{n.message}</div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5, color: T.ink }}>{n.title}</div>
+                  <div style={{ fontSize: 12.5, color: T.sub }}>{n.message}</div>
                   <div style={{ fontSize: 11, color: T.sub, marginTop: 3 }}>{timeAgo(n.time)}</div>
                 </div>
                 {n.action_tab && <ChevronRight size={16} color={T.sub} style={{ marginTop: 6, flexShrink: 0 }} />}
