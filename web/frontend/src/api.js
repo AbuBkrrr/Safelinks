@@ -192,6 +192,10 @@ export const api = {
     registerRouter: (body) => post("/api/reseller/routers", body),
     createPairingCode: () => post("/api/reseller/pairing-codes", {}),
     pairingCodeStatus: (code) => get(`/api/reseller/pairing-codes/${code}`),
+    controllers: () => get("/api/reseller/controllers"),
+    testController: (body) => post("/api/reseller/controllers/test", body),
+    addController: (body) => post("/api/reseller/controllers", body),
+    removeController: (id) => del(`/api/reseller/controllers/${id}`),
     commands: () => get("/api/reseller/commands"),
 
     deliveryLogs: () => get("/api/reseller/delivery-logs"),

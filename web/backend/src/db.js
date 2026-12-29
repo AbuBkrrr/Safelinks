@@ -762,6 +762,17 @@ ALTER TABLE resellers ADD COLUMN IF NOT EXISTS daily_summary INTEGER DEFAULT 1;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS last_summary_day TEXT;
 ALTER TABLE routers ADD COLUMN IF NOT EXISTS alerted_offline_at BIGINT;
 ALTER TABLE routers ADD COLUMN IF NOT EXISTS platform TEXT DEFAULT 'mikrotik';
+CREATE TABLE IF NOT EXISTS controllers (
+  id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, router_id TEXT NOT NULL, brand TEXT NOT NULL,
+  base_url TEXT NOT NULL, site TEXT, username TEXT, secret TEXT, omadac_id TEXT,
+  time_unit TEXT DEFAULT 'us', aps TEXT DEFAULT '', last_error TEXT, last_ping_at BIGINT, created_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_controllers_reseller ON controllers(reseller_id);
+CREATE TABLE IF NOT EXISTS controller_sessions (
+  id TEXT PRIMARY KEY, controller_id TEXT NOT NULL, reseller_id TEXT NOT NULL, username TEXT NOT NULL,
+  mac TEXT NOT NULL, ctx TEXT, expires_at BIGINT, created_at BIGINT, UNIQUE (controller_id, username, mac)
+);
+CREATE INDEX IF NOT EXISTS idx_ctl_sessions_user ON controller_sessions(reseller_id, username);
 ALTER TABLE pending_activations ADD COLUMN IF NOT EXISTS client_ip TEXT;
 
 CREATE TABLE IF NOT EXISTS router_metrics (

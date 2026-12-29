@@ -226,10 +226,15 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
   const voucherTimer = setInterval(() => {
     sweepVoucherExpiry().catch((err) => console.error("Voucher expiry sweep failed:", err.message));
   }, routerSweepMs);
+  // Omada / UniFi controllers: apply cut-offs and check they're reachable.
+  const controllerTimer = setInterval(() => {
+    import("./routes/controllers.js").then((m) => m.sweepControllers())
+      .catch((err) => console.error("Controller sweep failed:", err.message));
+  }, 15_000);
   const growthTimer = setInterval(() => {
     sweepAutoRenew().catch((err) => console.error("Auto-renew sweep failed:", err.message));
     sweepExpiryReminders().catch((err) => console.error("Reminder sweep failed:", err.message));
     sweepDailySummary().catch((err) => console.error("Daily summary failed:", err.message));
   }, 60_000);
-  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearInterval(voucherTimer); clearInterval(pauseTimer); clearInterval(growthTimer); };
+  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearInterval(voucherTimer); clearInterval(pauseTimer); clearInterval(growthTimer); clearInterval(controllerTimer); };
 }

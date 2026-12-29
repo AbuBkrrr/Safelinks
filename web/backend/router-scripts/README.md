@@ -38,6 +38,34 @@ MikroTik. Time limits live in the firewall (they expire on the router even
 offline). Not enforced on OpenWrt yet: per-plan data caps. GL.iNet models
 still on firmware based on OpenWrt 21.02 (iptables) need a firmware update.
 
+## TP-Link Omada and Ubiquiti UniFi (controllers) — no script on the device
+
+**Status: built against the published APIs and tested only against stand-in
+controllers in the lab (`src/controllers.js`, `src/routes/controllers.js`).
+Not yet tried on real Omada or UniFi hardware.**
+
+These brands are run by a controller, so nothing is installed on them. The
+reseller connects the controller once (Routers → Run installer → "TP-Link
+Omada or Ubiquiti UniFi"), then sets the controller's portal to
+"External Portal Server":
+
+- Omada: URL `https://safelinks.com.ng/hotspot/<controller id>`; the
+  account is a Hotspot Manager operator. SafeLinks calls
+  `/{omadacId}/api/v2/hotspot/login` then `/extPortal/auth` (EAP or gateway
+  body, `time` = expiry in microseconds; per-controller `time_unit` = `ms`
+  for controllers that want milliseconds). Omada has no operator call to
+  cut a phone off early: pause takes effect when the given time runs out.
+- UniFi: external portal server `safelinks.com.ng`; phones arrive at
+  `/guest/s/<site>/`. SafeLinks logs in (UniFi OS `/api/auth/login`, or
+  classic `/api/login`) and sends `cmd/stamgr` `authorize-guest` with the
+  plan's minutes, speed (kbps) and data cap (MB); pause/expiry send
+  `unauthorize-guest`. Give each UniFi site a unique name.
+
+The controller must be reachable from the internet (Omada cloud controller,
+or a port opened). Private/loopback addresses are refused (set
+`ALLOW_PRIVATE_CONTROLLERS=1` only for a lab). Controller passwords are
+stored encrypted and never sent back to the browser.
+
 ## Generic Linux — OpenWRT, EdgeOS, any Debian/Ubuntu gateway (`SAFELINKS-agent-linux.sh`)
 
 **Status: registration and check-in genuinely tested end-to-end**

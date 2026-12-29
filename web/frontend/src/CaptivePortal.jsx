@@ -82,7 +82,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      setClientMac(params.get("mac") || null);
+      // MikroTik/OpenWrt send ?mac=, Omada ?clientMac=, UniFi ?id=.
+      setClientMac(params.get("mac") || params.get("clientMac") || params.get("id") || null);
       setClientIp(params.get("ip") || null);
     } catch (_) {}
   }, []);
@@ -320,8 +321,30 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // Log this device in on the hotspot router with the voucher. The router's
   // login page URL arrives as ?login= (from its login.html hand-off); the
   // router then enforces the plan's speed, device limit, data and time.
+  async function loginThroughController(params) {
+    const base = import.meta.env.VITE_API_URL || "";
+    const g = (k) => params.get(k) || "";
+    try {
+      const r = await fetch(`${base}/api/portal/${resellerId}/controller-login`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          controllerId: g("c"), username: voucher.username, password: voucher.password || voucher.username,
+          clientMac: g("clientMac") || g("id") || g("mac"), apMac: g("apMac") || g("ap"), gatewayMac: g("gatewayMac"), vid: g("vid"),
+          ssidName: g("ssidName") || g("ssid"), radioId: g("radioId"), site: g("site"), clientIp: g("clientIp"),
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setError(j.error || "Could not connect you. Please try again."); return; }
+      window.location.assign(g("redirectUrl") || g("url") || g("dst") || "http://neverssl.com");
+    } catch (_) {
+      setError("Could not connect you. Please try again.");
+    }
+  }
+
   function openBrowsingDestination() {
     const params = new URLSearchParams(window.location.search);
+    // Omada / UniFi: SafeLinks tells the WiFi controller to let this phone on.
+    if (params.get("c") && voucher?.username) { loginThroughController(params); return; }
     const dst = params.get("dst") || "http://neverssl.com";
     const loginUrl = params.get("login") || "http://login.wifi/login";
     if (voucher?.username) {
@@ -344,6 +367,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // The router picks up the new login on its next check-in (<=15s).
   useEffect(() => {
     if (step !== "confirmed" || !voucher?.username) return;
+    // Controller WiFi: nothing to wait for, the login goes through SafeLinks.
+    if (new URLSearchParams(window.location.search).get("c")) { setRouterReady(true); return; }
     setRouterReady(false);
     let stopped = false, tries = 0;
     const base = import.meta.env.VITE_API_URL || "";
@@ -932,6 +957,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               >
                 🚀 Start Browsing
               </Btn>
+              {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 10 }}>{error}</div>}
 
               <div style={{ fontSize: 11, color: T.sub, marginTop: 12, opacity: 0.8 }}>
                 {routerReady ? "Connecting you now…" : "Hold on, almost there."}

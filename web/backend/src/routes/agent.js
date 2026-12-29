@@ -9,7 +9,7 @@ import { planDurationMs } from "../planDuration.js";
 
 /** First login on a printed voucher: its plan time starts now and, sold for
  *  cash, SafeLinks' share (pay-as-you-go) is owed. Returns true if it was new. */
-async function markFirstUse(resellerId, username, now) {
+export async function markFirstUse(resellerId, username, now) {
   const fresh = await db.prepare("SELECT p.*, v.id, v.sale_price FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(username, resellerId);
   if (!fresh) return false;
   const c = await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")

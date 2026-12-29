@@ -263,6 +263,7 @@ L
     set_ssid)
       i=0; while uci -q get wireless.@wifi-iface[$i] >/dev/null; do uci set wireless.@wifi-iface[$i].ssid="$u"; i=$((i+1)); done
       uci commit wireless; wifi reload ;;
+    reboot) touch /tmp/safelinks.reboot ;;  # after the ack is sent
     *) : ;;  # MikroTik-only command: nothing to do here
   esac
 }
@@ -273,6 +274,7 @@ checkin() {
     if apply "$line"; then st=executed; else st=failed; fi
     post "/api/agent/commands/$id/ack" "router_id=$SL_ROUTER_ID&api_key=$SL_KEY&status=$st" >/dev/null
   done
+  [ -f /tmp/safelinks.reboot ] && { rm -f /tmp/safelinks.reboot; sleep 2; reboot; }
 }
 report() {
   set -- $(free | awk '/Mem:/ {print $2, $3}')

@@ -19,6 +19,7 @@ import { licenseMiddleware } from "./modules/license-manager.js";
 import { accountGate } from "./accountGate.js";
 import { registerAgentRoutes } from "./routes/agent.js";
 import { registerSetupRoutes } from "./routes/setup.js";
+import { registerControllerRoutes } from "./routes/controllers.js";
 import { registerCustomerRoutes } from "./routes/customer.js";
 import { registerGrowthRoutes } from "./routes/growth.js";
 import { registerMarketingRoutes, migrateMarketing } from "./routes/marketing.js";
@@ -193,6 +194,7 @@ async function main() {
   registerRouterRoutes(router);
   registerAgentRoutes(router);
   registerSetupRoutes(router);
+  registerControllerRoutes(router);
   registerCustomerRoutes(router);
   registerGrowthRoutes(router);
   registerMarketingRoutes(router);
@@ -251,7 +253,7 @@ registerRadiusRoutes(router);
     if (req.method !== "GET" && pathname.startsWith("/api/admin/")) clearPublicPlansCache();
 
     // The website itself, when this process also hosts it (cPanel).
-    if (FRONTEND_DIR && (req.method === "GET" || req.method === "HEAD") && !/^\/(api|uploads|downloads|health)(\/|$)/.test(pathname)) {
+    if (FRONTEND_DIR && (req.method === "GET" || req.method === "HEAD") && !/^\/(api|uploads|downloads|health|hotspot|guest)(\/|$)/.test(pathname)) {
       return serveFrontend(req, res, pathname).catch(() => { if (!res.headersSent) json(res, 500, { error: "Internal server error" }); });
     }
 

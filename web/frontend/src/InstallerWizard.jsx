@@ -31,6 +31,7 @@ export default function InstallerWizard({ onComplete, embedded }) {
       {mode === null && <ModePicker onPick={setMode} />}
       {mode === "pairing" && <PairingFlow onComplete={onComplete} onBack={() => setMode(null)} />}
       {mode === "manual" && <ManualFlow onComplete={onComplete} onBack={() => setMode(null)} />}
+      {mode === "controller" && <ControllerFlow onComplete={onComplete} onBack={() => setMode(null)} />}
     </div>
   );
 }
@@ -46,9 +47,9 @@ function ModePicker({ onPick }) {
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5, color: T.primary }}><Zap size={15} /> Pair automatically (MikroTik, OpenWrt, GL.iNet)</div>
         <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>Recommended. Plug the router into this computer and click once. SafeLinks recognises the brand and sets it up by itself.</div>
       </div>
-      <div onClick={() => onPick("manual")} style={{ border: `1.5px solid ${T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5 }}><Keyboard size={15} /> Enter details manually</div>
-        <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>For non-MikroTik routers, or if you'd rather configure the device yourself. You'll type in the model, firmware, and IP.</div>
+      <div onClick={() => onPick("controller")} style={{ border: `1.5px solid ${T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5 }}><Keyboard size={15} /> TP-Link Omada or Ubiquiti UniFi</div>
+        <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>Connect your Omada or UniFi controller once. SafeLinks then sells and controls access on all its access points.</div>
       </div>
     </>
   );
@@ -377,6 +378,96 @@ function ManualFlow({ onComplete, onBack }) {
       <Btn disabled={!form.firmware || !form.ssid || !form.ip || !form.location || submitting} onClick={register} style={{ width: "100%", justifyContent: "center", padding: "10px 0" }}>
         {submitting ? <><Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> Registering…</> : <>Register router <ChevronRight size={14} /></>}
       </Btn>
+    </>
+  );
+}
+
+
+function CopyRow({ label, value }) {
+  const [ok, setOk] = useState(false);
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ fontSize: 11.5, color: T.sub, marginBottom: 3 }}>{label}</div>
+      <div style={{ display: "flex", gap: 6 }}>
+        <code style={{ flex: 1, background: "#f1f5f9", borderRadius: 6, padding: "7px 9px", fontSize: 12, wordBreak: "break-all" }}>{value}</code>
+        <Btn variant="ghost" size="sm" onClick={() => { navigator.clipboard?.writeText(value); setOk(true); setTimeout(() => setOk(false), 1500); }}>
+          {ok ? <CheckCircle2 size={13} /> : <Copy size={13} />}
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
+/* Omada / UniFi: the controller sends phones to the SafeLinks portal and
+ * SafeLinks lets paid phones online through the controller's API. */
+function ControllerFlow({ onComplete, onBack }) {
+  const [form, setForm] = useState({ brand: "omada", baseUrl: "", site: "", username: "", password: "" });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const [done, setDone] = useState(null);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const omada = form.brand === "omada";
+
+  async function run(save) {
+    setBusy(true); setMsg(null);
+    try {
+      if (save) { const r = await api.reseller.addController(form); setDone(r.controller); }
+      else { const r = await api.reseller.testController(form); setMsg({ ok: true, text: `Connected to ${r.version}. Click Connect to finish.` }); }
+    } catch (e) { setMsg({ ok: false, text: e.message }); }
+    setBusy(false);
+  }
+
+  if (done) {
+    return (
+      <>
+        <div style={{ textAlign: "center", marginBottom: 14 }}>
+          <CheckCircle2 size={36} color={T.success} />
+          <div style={{ fontWeight: 700, fontSize: 15, marginTop: 6 }}>{done.brandName} connected</div>
+          <div style={{ fontSize: 12, color: T.sub }}>Last step, in your controller (one time):</div>
+        </div>
+        {done.brand === "omada" ? (
+          <ol style={{ fontSize: 12, lineHeight: 1.7, paddingLeft: 18, marginBottom: 12 }}>
+            <li>Settings → Authentication → Portal → <b>Create New Portal</b>, pick your WiFi network(s).</li>
+            <li>Authentication Type: <b>External Portal Server</b>, and paste this address:</li>
+          </ol>
+        ) : (
+          <ol style={{ fontSize: 12, lineHeight: 1.7, paddingLeft: 18, marginBottom: 12 }}>
+            <li>Settings → Hotspot / Guest Portal: turn on the portal for your WiFi network.</li>
+            <li>Authentication: <b>External Portal Server</b>, and enter this address:</li>
+          </ol>
+        )}
+        <CopyRow label={done.brand === "omada" ? "External portal URL" : "External portal server"} value={done.brand === "omada" ? done.portalUrl : done.portalHost} />
+        <div style={{ fontSize: 12, margin: "4px 0 6px" }}>3. Allow these before login ({done.brand === "omada" ? "Pre-Authentication Access" : "Pre-Authorization Allowances"}):</div>
+        <CopyRow label="Allowed sites" value={done.walledGarden.join(", ")} />
+        <Btn onClick={onComplete} style={{ width: "100%", justifyContent: "center", marginTop: 6 }}>Done</Btn>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Btn variant="ghost" size="sm" onClick={onBack} style={{ marginBottom: 14 }}><ChevronLeft size={13} /> Back</Btn>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {[["omada", "TP-Link Omada"], ["unifi", "Ubiquiti UniFi"]].map(([k, l]) => (
+          <Btn key={k} variant={form.brand === k ? undefined : "ghost"} onClick={() => setForm({ ...form, brand: k })} style={{ flex: 1, justifyContent: "center" }}>{l}</Btn>
+        ))}
+      </div>
+      <div style={{ fontSize: 11.5, color: T.sub, marginBottom: 12, lineHeight: 1.5 }}>
+        {omada
+          ? <>First create a <b>Hotspot Manager operator</b> in Omada (Hotspot Manager → Operators) and use it below. Omada cloud controllers work as they are; a controller in your building needs its port opened to the internet.</>
+          : <>Use a <b>local admin</b> account of your UniFi console (not your ui.com sign-in). The console must be reachable from the internet.</>}
+      </div>
+      <Field label="Controller address"><input style={inputStyle} value={form.baseUrl} onChange={set("baseUrl")} placeholder={omada ? "https://your-controller:8043" : "https://your-console"} /></Field>
+      <Field label={omada ? "Site (leave empty for Default)" : "Site name (as in the address bar, usually default)"}><input style={inputStyle} value={form.site} onChange={set("site")} placeholder={omada ? "Default" : "default"} /></Field>
+      <Field label={omada ? "Operator user name" : "Admin user name"}><input style={inputStyle} value={form.username} onChange={set("username")} autoComplete="off" /></Field>
+      <Field label="Password"><input style={inputStyle} type="password" value={form.password} onChange={set("password")} autoComplete="new-password" /></Field>
+      {msg && <div style={{ fontSize: 12, color: msg.ok ? T.success : T.danger, marginBottom: 10 }}>{msg.text}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <Btn variant="ghost" disabled={busy} onClick={() => run(false)} style={{ flex: 1, justifyContent: "center" }}>Test</Btn>
+        <Btn disabled={busy || !form.baseUrl || !form.username} onClick={() => run(true)} style={{ flex: 1, justifyContent: "center" }}>
+          {busy ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : "Connect"}
+        </Btn>
+      </div>
     </>
   );
 }

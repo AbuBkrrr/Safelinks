@@ -981,11 +981,22 @@ export default function ResellerApp({ session, onExit, notify }) {
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Badge tone={statusColor(rt.status)}>{rt.status}</Badge>
-                <Btn size="sm" variant="outline" onClick={async () => { try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reboot`, {}); notify(r.message); } catch (e) { notify(e.message); } }}><RotateCw size={12} /> Reboot</Btn>
-                <Btn size="sm" variant="outline" onClick={async () => {
+                {["omada", "unifi"].includes(rt.platform) && (
+                  <Btn size="sm" variant="outline" tone={T.danger} onClick={async () => {
+                    if (!window.confirm("Disconnect this controller from SafeLinks?\n\nPhones already online keep their time. New customers can't buy until you connect it again.")) return;
+                    try {
+                      const list = await api.reseller.controllers();
+                      const c = (list.controllers || []).find((x) => x.routerId === rt.router_id);
+                      if (c) await api.reseller.removeController(c.id);
+                      notify("Controller disconnected"); routers.refetch?.();
+                    } catch (e) { notify(e.message); }
+                  }}><Trash2 size={12} /> Disconnect</Btn>
+                )}
+                {!["omada", "unifi"].includes(rt.platform) && <Btn size="sm" variant="outline" onClick={async () => { try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reboot`, {}); notify(r.message); } catch (e) { notify(e.message); } }}><RotateCw size={12} /> Reboot</Btn>}
+                {(!rt.platform || rt.platform === "mikrotik") && <Btn size="sm" variant="outline" onClick={async () => {
                   if (!window.confirm("Reset this router and set it up again?\n\nIt wipes all the router's settings, then sets up the WiFi, hotspot and payments again by itself with your last WiFi name and password. Customers drop off for about 2-3 minutes and are reconnected automatically, with their time kept.")) return;
                   try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reconfigure`, {}); notify(r.message); } catch (e) { notify(e.message); }
-                }}><RotateCw size={12} /> Reset &amp; set up again</Btn>
+                }}><RotateCw size={12} /> Reset &amp; set up again</Btn>}
               </div>
             </div>
           ))}
