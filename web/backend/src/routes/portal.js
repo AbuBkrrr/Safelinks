@@ -402,14 +402,29 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const provider = gws.includes("paystack") ? "paystack" : gws[0];
     if (!provider) return json(res, 400, { error: "No payment gateway configured" });
     await db.prepare("UPDATE payments SET method=? WHERE reference=?").run(`online:${provider}`, ck.reference);
+    // Which way to pay on the Paystack page: "bank" = Pay with OPay (and
+    // other bank apps), "card", "ussd". Anything else: all of them.
+    const CHANNELS = { bank: ["bank"], card: ["card"], ussd: ["ussd"] };
+    const channels = provider === "paystack" ? CHANNELS[String(body?.channel || "")] : undefined;
     try {
-      const init = await initiateProviderPayment(provider, {
+      const params = {
         amountMajor: ck.amount, currency: rrow.currency || "NGN", email: ck.email, reference: ck.reference,
         callbackUrl: portalReturnUrl(body?.returnUrl, resellerId),
         subaccount: provider === "paystack" ? rrow.paystack_subaccount || undefined : undefined,
         platformFee: feeOf(ck.amount, await resellerFeePct(resellerId)),
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
-      });
+        channels,
+      };
+      let init;
+      try {
+        init = await initiateProviderPayment(provider, params);
+      } catch (e) {
+        // That channel may be switched off on the Paystack account: fall
+        // back to the normal checkout with every channel, not an error.
+        if (!channels) throw e;
+        console.log(`[portal] Paystack channel ${channels} refused (${e.message}); using all channels`);
+        init = await initiateProviderPayment(provider, { ...params, channels: undefined });
+      }
       return json(res, 200, { ok: true, checkoutUrl: init.authorizationUrl, reference: ck.reference, pendingActivationId: ck.pendingId });
     } catch (e) {
       await db.prepare("UPDATE payments SET status='failed' WHERE reference=?").run(ck.reference);

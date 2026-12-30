@@ -256,7 +256,7 @@ export function TransferPayBlock({
       // Convenience default: if the reference field is still empty,
       // pre-fill it with the photo's filename — still editable, and
       // still required to submit either way.
-      if (!reference) setReference(file.name);
+      if (!reference) setReference("(see attached receipt)");
     } catch (err) {
       setUploadState("error");
       setUploadError(err.message || "Upload failed");
@@ -300,10 +300,10 @@ export function TransferPayBlock({
           </div>
         </div>
       )}
-      <Field label={method === "Bank Transfer" ? "Receipt reference (or upload a photo)" : "USSD confirmation code"} hint="Verified by hand before anything activates — there's no automatic gateway.">
+      <Field label={method === "Bank Transfer" ? "Name on the account you paid from" : "USSD confirmation code"} hint={method === "Bank Transfer" ? "The owner checks their bank app for this name, then connects you. Uploading a screenshot (button on the right) is optional." : "Verified by hand before anything activates."}>
         <div style={{ display: "flex", gap: 8 }}>
           <input style={inputStyle} value={reference} onChange={(e) => setReference(e.target.value)}
-            placeholder={method === "Bank Transfer" ? "e.g. Receipt_TXN88213.jpg" : "e.g. QWE123CONFIRM"} />
+            placeholder={method === "Bank Transfer" ? "e.g. Musa Ibrahim" : "e.g. QWE123CONFIRM"} />
           {method === "Bank Transfer" && onUploadFile && (
             <>
               <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
@@ -329,6 +329,11 @@ export function TransferPayBlock({
         {uploadState === "done" && receiptUrl && (
           <div style={{ fontSize: 11.5, color: T.success, marginTop: 4 }}>
             Receipt attached ({uploadedName}) — <a href={fileUrl(receiptUrl)} target="_blank" rel="noreferrer" style={{ color: T.success }}>view</a>
+          </div>
+        )}
+        {uploadState === "idle" && method === "Bank Transfer" && onUploadFile && (
+          <div style={{ fontSize: 11, color: T.sub, marginTop: 4 }}>
+            Photo picker not opening? Some phones block it in the WiFi sign-in window; just type your name above.
           </div>
         )}
         {uploadState === "error" && (

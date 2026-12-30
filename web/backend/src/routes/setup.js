@@ -17,6 +17,8 @@ const OPENWRT_PATH = join(here, "..", "..", "router-scripts", "safelinks-openwrt
 // Hosts a customer must reach BEFORE paying.
 const GATEWAY_HOSTS = [
   "checkout.paystack.com", "js.paystack.co", "api.paystack.co", "standard.paystack.co", "paystack.com",
+  // Pay with OPay (from Paystack checkout) when the OPay app is not installed.
+  "opayweb.com", "www.opayweb.com", "opaycheckout.com", "cashier.opaycheckout.com", "api.opaycheckout.com",
   "checkout.flutterwave.com", "api.flutterwave.com",
   "checkout.stripe.com", "js.stripe.com", "m.stripe.network",
   "accounts.google.com",

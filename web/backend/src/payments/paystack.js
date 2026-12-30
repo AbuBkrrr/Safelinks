@@ -55,7 +55,7 @@ function splitOverride(platformFee) {
   return { transaction_charge: Math.round(Number(platformFee) * 100), bearer: "subaccount" };
 }
 
-export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount, platformFee }) {
+export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount, platformFee, channels }) {
   const amountMinor = Math.round(Number(amountMajor) * 100); // Paystack uses kobo/cents
   const { status, body } = await paystackRequest("POST", "/transaction/initialize", {
     email,
@@ -64,6 +64,9 @@ export async function initiatePayment({ amountMajor, currency, email, reference,
     reference,
     callback_url: callbackUrl,
     metadata,
+    // Limit the checkout to one way of paying (e.g. ["bank"] = Pay with OPay
+    // and other bank apps). Omitted = every channel enabled on the account.
+    ...(Array.isArray(channels) && channels.length ? { channels } : {}),
     ...(subaccount ? { subaccount, ...splitOverride(platformFee) } : {}),
   });
   if (status !== 200 || !body.status) {

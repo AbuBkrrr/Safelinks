@@ -60,6 +60,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [form, setForm] = useState({ name: "", email: "", phone: "", business: "" });
   const [method, setMethod] = useState("Card");
+  const [manualPay, setManualPay] = useState(false);
   const [reference, setReference] = useState("");
   const [receiptUrl, setReceiptUrl] = useState(null);
   const [processing, setProcessing] = useState(false);
@@ -444,7 +445,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   }, [transfer, step, resellerId, notify]);
 
   // ===== CARD PAYMENT SUBMISSION =====
-  async function submitCard() {
+  async function submitCard(channel) {
+    const ch = typeof channel === "string" ? channel : undefined;
     setProcessing(true);
     setError(null);
     try {
@@ -465,12 +467,13 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
           promoCode: promo, referralCode: referral, renewToken,
           clientMac,
           clientIp,
+          channel: ch,
           returnUrl: window.location.href,
         }),
       });
 
       const j = await r.json();
-      if (r.ok && j.free) { setMethod("Instant Transfer"); setTransfer({ reference: j.reference, free: true }); setProcessing(false); return; }
+      if (r.ok && j.free) { setMethod("Bank Transfer"); setTransfer({ reference: j.reference, free: true }); setProcessing(false); return; }
       if (!r.ok || !j.checkoutUrl) {
         throw new Error(j.error || "Payment initialization failed");
       }
@@ -792,7 +795,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               {error && <div style={{ color: T.danger, fontSize: 12.5, marginBottom: 12 }}>{error}</div>}
               <Btn
                 disabled={!form.name || !form.phone}
-                onClick={() => { setError(null); setMethod(reseller.instantTransfer ? "Instant Transfer" : "Card"); setStep("payment"); }}
+                onClick={() => { setError(null); setMethod(reseller.instantTransfer ? "OPay" : "Card"); setStep("payment"); }}
                 style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}
               >
                 Continue to Payment
@@ -806,10 +809,10 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 14, color: T.ink }}>Choose Payment Method</div>
 
               <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
-                {(reseller.instantTransfer ? ["Instant Transfer", "Card", "USSD", "Bank Transfer"] : ["Card", "USSD", "Bank Transfer"]).map((m) => (
+                {(reseller.instantTransfer ? ["OPay", "Card", "USSD", "Bank Transfer"] : ["Card", "USSD", "Bank Transfer"]).map((m) => (
                   <div
                     key={m}
-                    onClick={() => { setMethod(m); setError(null); }}
+                    onClick={() => { setMethod(m); setError(null); setManualPay(false); }}
                     style={{
                       flex: 1,
                       minWidth: 80,
@@ -824,12 +827,22 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                       background: method === m ? `${reseller.color || T.primary}08` : "#fff",
                     }}
                   >
-                    {m === "Card" ? "💳" : m === "USSD" ? "📱" : m === "Instant Transfer" ? "⚡" : "🏦"} {m}
+                    {m === "Card" ? "💳 Card" : m === "USSD" ? "📱 USSD" : m === "OPay" ? "⚡ Instant (OPay)" : "🏦 Bank Transfer"}
                   </div>
                 ))}
               </div>
 
-              {method === "Instant Transfer" ? (
+              {method === "OPay" ? (
+                <div>
+                  <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 12, lineHeight: 1.5 }}>
+                    Pay {formatMoney(selectedPlan.price, cur)} from your OPay account (or another bank app) right here. Choose <b>OPay</b> on the next screen and approve; you're connected straight after.
+                  </div>
+                  <Btn disabled={processing} onClick={() => submitCard("bank")} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
+                    {processing ? "Opening…" : "Pay with OPay"}
+                  </Btn>
+                  {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
+                </div>
+              ) : method === "Bank Transfer" && ((reseller.instantTransfer && !manualPay) || transfer?.free) ? (
                 <div>
                   {transfer?.free ? (
                     <div style={{ textAlign: "center", padding: 12, fontSize: 13, color: T.success, fontWeight: 600 }}>Free with your code — activating…</div>
@@ -866,14 +879,19 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                     </div>
                   )}
                   {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
+                  {!transfer && (
+                    <button type="button" onClick={() => setManualPay(true)} style={{ background: "none", border: 0, color: T.sub, fontSize: 12, textDecoration: "underline", cursor: "pointer", marginTop: 12, padding: 0 }}>
+                      Or pay {reseller.companyName} directly and send proof
+                    </button>
+                  )}
                 </div>
               ) : method === "Card" || method === "USSD" ? (
                 <div>
                   <div style={{ fontSize: 12, color: T.sub, marginBottom: 12 }}>
-                    {method === "Card" && "Pay instantly with your card, USSD, or mobile money"}
+                    {method === "Card" && "Pay instantly with your debit card"}
                     {method === "USSD" && "Send USSD code to pay instantly"}
                   </div>
-                  <Btn disabled={processing} onClick={submitCard} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
+                  <Btn disabled={processing} onClick={() => submitCard(method === "Card" ? "card" : "ussd")} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
                     {processing ? "Processing…" : `Proceed to ${method === "Card" ? "Payment" : "USSD"}`}
                   </Btn>
                   {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
