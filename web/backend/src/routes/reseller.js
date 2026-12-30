@@ -3,6 +3,7 @@ import { queueVoucherOnRouters, userPayload } from "../routerCommands.js";
 import { planDurationMs } from "../planDuration.js";
 import { platformPlanPrice } from "./planPrices.js";
 import { db, id, genCode } from "../db.js";
+import { newVoucherCode } from "../growth.js";
 import { json } from "../http.js";
 import { authenticate, hashPassword } from "../auth.js";
 import { enqueueCommandForReseller, effectiveRouterStatus } from "./router.js";
@@ -105,7 +106,7 @@ export function registerResellerRoutes(router) {
   const expiresAt = now + 180 * 86400e3;
   const vouchers = [];
   for (let i = 0; i < count; i++) {
-    const username = `v-${Math.random().toString(36).substring(2, 6)}${Math.floor(1000 + Math.random() * 9000)}`;
+    const username = await newVoucherCode(resellerId);
     const password = "";  // single-code vouchers (no password)
     const vId = id("v");
     await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at,starts_on_use) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)`)
@@ -656,7 +657,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
     if (body.decision === "confirmed") {
       const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(pending.plan_id);
-      const username = `${pending.name.split(" ")[0].toLowerCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const username = await newVoucherCode(resellerId);
       const password = genCode(8);
       const voucherId = id("v");
       const voucherExpiresAt = now + planDurationMs(plan);

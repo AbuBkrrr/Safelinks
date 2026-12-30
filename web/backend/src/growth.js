@@ -68,6 +68,30 @@ export async function upsertCustomer(resellerId, { phone, name, email, referralC
   return c;
 }
 
+// ---------- voucher codes ------------------------------------------------
+// 6 characters: the reseller's 2 initials + 4 random ones ("New Network" →
+// NN7K3P). Upper case only, without look-alikes (0/O, 1/I/L), because
+// customers type them. Unique across SafeLinks (vouchers.username is).
+const CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+export function resellerInitials(companyName) {
+  const words = String(companyName || "").toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/).filter(Boolean);
+  let ini = words.length >= 2 ? words[0][0] + words[1][0] : (words[0] || "").slice(0, 2);
+  if (ini.length < 2) ini = (ini + "SL").slice(0, 2);
+  return ini;
+}
+export async function newVoucherCode(resellerId) {
+  const r = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
+  const ini = resellerInitials(r?.company_name);
+  const rnd = (n) => Array.from(crypto.randomBytes(n), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+  for (let i = 0; i < 40; i++) {
+    // Almost always the initials; if that reseller has used up most codes,
+    // keep one initial and add more randomness (still 6 characters).
+    const code = i < 30 ? ini + rnd(4) : ini[0] + rnd(5);
+    if (!(await db.prepare("SELECT 1 FROM vouchers WHERE UPPER(username) = ?").get(code))) return code;
+  }
+  return rnd(6);
+}
+
 // ---------- vouchers ----------------------------------------------------
 /** Create a voucher + router logins. durationMs overrides the plan length
  *  (trials, referral rewards). Returns the voucher row. */
@@ -75,7 +99,7 @@ export async function issueVoucher({ resellerId, plan, customer = null, clientMa
   const now = Date.now();
   const v = {
     id: id("v"), reseller_id: resellerId,
-    username: `U${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+    username: await newVoucherCode(resellerId),
     password: crypto.randomBytes(6).toString("base64url"),
     plan_id: plan?.id || null, created_at: now,
     expires_at: now + (durationMs || planDurationMs(plan)),
