@@ -6,6 +6,16 @@ import { api, fileToBase64 } from "./api.js";
 import { useResource } from "./hooks.js";
 import { t } from "./i18n.js";
 
+// The router hands over mac, ip, dst and login after "#" (never sent to the
+// server: the web host's firewall rejects queries containing "http://").
+// Older routers still use "?"; values after "#" win.
+function pageParams() {
+  const p = new URLSearchParams(window.location.search);
+  const h = window.location.hash.replace(/^#/, "");
+  if (h.includes("=")) for (const [k, v] of new URLSearchParams(h)) p.set(k, v);
+  return p;
+}
+
 /**
  * SAFE_Links Captive Portal - Complete end-to-end payment & voucher flow
  * 
@@ -81,7 +91,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // ===== EXTRACT CLIENT MAC & IP =====
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
+      const params = pageParams();
       // MikroTik/OpenWrt send ?mac=, Omada ?clientMac=, UniFi ?id=.
       setClientMac(params.get("mac") || params.get("clientMac") || params.get("id") || null);
       setClientIp(params.get("ip") || null);
@@ -90,7 +100,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
 
   // ===== ONE-TAP RENEW LINK (?renew=<token>&plan=<id>&phone=<n>) =====
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search);
+    const q = pageParams();
     const tok = q.get("renew"), planId = q.get("plan");
     if (!tok || !planId || !plansRes.data) return;
     const p = (plansRes.data || []).find((x) => x.id === planId);
@@ -234,7 +244,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // ===== AUTO-REDEEM FROM URL PARAMETER =====
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
+      const params = pageParams();
       const vCode = params.get('voucher');
       if (vCode && step === "connect" && clientMac) {
         redeemCode(vCode);
@@ -342,7 +352,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   }
 
   function openBrowsingDestination() {
-    const params = new URLSearchParams(window.location.search);
+    const params = pageParams();
     // Omada / UniFi: SafeLinks tells the WiFi controller to let this phone on.
     if (params.get("c") && voucher?.username) { loginThroughController(params); return; }
     const dst = params.get("dst") || "http://neverssl.com";
@@ -368,7 +378,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   useEffect(() => {
     if (step !== "confirmed" || !voucher?.username) return;
     // Controller WiFi: nothing to wait for, the login goes through SafeLinks.
-    if (new URLSearchParams(window.location.search).get("c")) { setRouterReady(true); return; }
+    if (pageParams().get("c")) { setRouterReady(true); return; }
     setRouterReady(false);
     let stopped = false, tries = 0;
     const base = import.meta.env.VITE_API_URL || "";
@@ -528,9 +538,12 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
             Your subscription has expired or been suspended. Renew to reconnect.
           </div>
           <Btn onClick={() => {
-            const params = new URLSearchParams(window.location.search);
+            const params = pageParams();
             params.delete("suspended");
-            window.location.search = params.toString();
+            // Keep router values after "#": the web host's firewall rejects
+            // any query holding "http://" (403 Forbidden).
+            window.location.hash = params.toString();
+            window.location.reload();
           }} style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}>
             Renew Subscription
           </Btn>

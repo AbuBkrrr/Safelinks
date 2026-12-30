@@ -101,12 +101,14 @@ export async function buildSetupScript(req, pc) {
 
 function page(name, rid) {
   const portal = `${portalBase()}/portal/${encodeURIComponent(rid)}`;
-  // $(...) are filled in by the router when it serves the page.
+  // $(...) are filled in by the router when it serves the page. Values go
+  // after "#" so they never reach the server: the web host's firewall
+  // rejects any query containing "http://" with 403 Forbidden.
   const targets = {
-    "login.html": `${portal}?mac=$(mac-esc)&ip=$(ip)&dst=$(link-orig-esc)&login=$(link-login-only-esc)&err=$(error)`,
+    "login.html": `${portal}#mac=$(mac-esc)&ip=$(ip)&dst=$(link-orig-esc)&login=$(link-login-only-esc)&err=$(error)`,
     "alogin.html": `$(link-redirect)`,
-    "status.html": `${portal}?mac=$(mac-esc)&ip=$(ip)&view=status&login=$(link-login-only-esc)`,
-    "logout.html": `${portal}?mac=$(mac-esc)&login=$(link-login-only-esc)`,
+    "status.html": `${portal}#mac=$(mac-esc)&ip=$(ip)&view=status&login=$(link-login-only-esc)`,
+    "logout.html": `${portal}#mac=$(mac-esc)&login=$(link-login-only-esc)`,
   };
   const to = targets[name];
   if (!to) return null;

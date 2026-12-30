@@ -146,7 +146,7 @@ case "$REQUEST_URI" in
   /login*)
     U=$(urldec "$(param username)"); P=$(urldec "$(param password)"); DST=$(urldec "$(param dst)")
     [ -n "$DST" ] || DST="http://neverssl.com"
-    back="$PORTAL?mac=$(urlenc "$MAC")&ip=$REMOTE_ADDR&dst=$(urlenc "$DST")&login=$(urlenc "$LOGIN")"
+    back="$PORTAL#mac=$(urlenc "$MAC")&ip=$REMOTE_ADDR&dst=$(urlenc "$DST")&login=$(urlenc "$LOGIN")"
     echo "$U" | grep -qE '^[A-Za-z0-9_.-]{1,64}$' || go "$back&err=$(urlenc "Invalid login")"
     F="/etc/safelinks/users/$U"
     [ -f "$F" ] || go "$back&err=$(urlenc "Login not found yet, try again in a few seconds")"
@@ -181,7 +181,7 @@ REC
   *)
     HOST=$(echo "$HTTP_HOST" | tr -cd 'A-Za-z0-9.:-')
     DST="http://$HOST$REQUEST_URI"
-    go "$PORTAL?mac=$(urlenc "$MAC")&ip=$REMOTE_ADDR&dst=$(urlenc "$DST")&login=$(urlenc "$LOGIN")"
+    go "$PORTAL#mac=$(urlenc "$MAC")&ip=$REMOTE_ADDR&dst=$(urlenc "$DST")&login=$(urlenc "$LOGIN")"
     ;;
 esac
 EOF

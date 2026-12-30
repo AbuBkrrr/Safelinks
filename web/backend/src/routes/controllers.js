@@ -114,7 +114,7 @@ export function registerControllerRoutes(router) {
   const toPortal = (res, c, search) => {
     const q = new URLSearchParams(search);
     q.set("c", c.id);
-    res.writeHead(302, { Location: `/portal/${encodeURIComponent(c.reseller_id)}?${q.toString()}`, "Cache-Control": "no-store" });
+    res.writeHead(302, { Location: `/portal/${encodeURIComponent(c.reseller_id)}#${q.toString()}`, "Cache-Control": "no-store" });
     res.end();
   };
   router.get("/hotspot/:id", async (req, res, { params }) => {
