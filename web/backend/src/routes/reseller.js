@@ -3,7 +3,7 @@ import { queueVoucherOnRouters, userPayload } from "../routerCommands.js";
 import { planDurationMs } from "../planDuration.js";
 import { platformPlanPrice } from "./planPrices.js";
 import { db, id, genCode } from "../db.js";
-import { newVoucherCode } from "../growth.js";
+import { newVoucherCode, newVoucherCodes } from "../growth.js";
 import { json } from "../http.js";
 import { authenticate, hashPassword } from "../auth.js";
 import { enqueueCommandForReseller, effectiveRouterStatus } from "./router.js";
@@ -104,17 +104,28 @@ export function registerResellerRoutes(router) {
   const now = Date.now();
   // Shelf life for unsold printed vouchers; the plan's own time starts at first login.
   const expiresAt = now + 180 * 86400e3;
-  const vouchers = [];
-  for (let i = 0; i < count; i++) {
-    const username = await newVoucherCode(resellerId);
-    const password = "";  // single-code vouchers (no password)
-    const vId = id("v");
-    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at,starts_on_use) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)`)
-      .run(vId, resellerId, username, password, "Generated", null, null, null, planId, "active", now, expiresAt);
-    await db.prepare("UPDATE vouchers SET sale_price = ? WHERE id = ?").run(Number(plan.price) || 0, vId);
-
-    await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: expiresAt, plan_id: planId, starts_on_use: 1 }, plan);
-    vouchers.push({ id: vId, username, password, plan_id: planId, expires_at: expiresAt });
+  // In batches: each database trip can take ~200 ms, so one-by-one made
+  // 100 vouchers take minutes.
+  const codes = await newVoucherCodes(resellerId, count);
+  const vouchers = codes.map((username) => ({ id: id("v"), username, password: "", plan_id: planId, expires_at: expiresAt }));
+  const price = Number(plan.price) || 0;
+  for (let i = 0; i < vouchers.length; i += 100) {
+    const part = vouchers.slice(i, i + 100), args = [];
+    for (const v of part) args.push(v.id, resellerId, v.username, "", "Generated", planId, "active", now, expiresAt, price);
+    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,plan_id,status,created_at,expires_at,sale_price,starts_on_use) VALUES ${part.map(() => "(?,?,?,?,?,?,?,?,?,?,1)").join(",")}`).run(...args);
+  }
+  // Put them on the reseller's routers (unless printed cards are held).
+  const { allowedOnRouter } = await import("../fees.js");
+  if (vouchers.length && await allowedOnRouter(resellerId, { starts_on_use: 1, first_used_at: null })) {
+    const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
+    const rows = [];
+    for (const rt of routers) for (const v of vouchers) {
+      rows.push(id("cmd"), rt.router_id, "create_user", JSON.stringify(userPayload({ username: v.username, password: "", reseller_id: resellerId, expires_at: expiresAt, plan_id: planId, starts_on_use: 1 }, plan)), "pending", now);
+    }
+    for (let j = 0; j < rows.length; j += 600) {
+      const part = rows.slice(j, j + 600);
+      await db.prepare(`INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES ${Array.from({ length: part.length / 6 }, () => "(?,?,?,?,?,?)").join(",")}`).run(...part);
+    }
   }
   json(res, 200, { count: vouchers.length, vouchers });
 });

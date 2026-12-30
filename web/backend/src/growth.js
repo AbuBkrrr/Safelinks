@@ -79,6 +79,21 @@ export function resellerInitials(companyName) {
   if (ini.length < 2) ini = (ini + "SL").slice(0, 2);
   return ini;
 }
+/** n unique codes at once (2 database trips, not 2 per code). */
+export async function newVoucherCodes(resellerId, n) {
+  const r = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
+  const ini = resellerInitials(r?.company_name);
+  const rnd = (k) => Array.from(crypto.randomBytes(k), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+  const out = new Set();
+  for (let round = 0; round < 6 && out.size < n; round++) {
+    const want = new Set();
+    while (want.size < (n - out.size) * 2 + 5) { const c = round < 4 ? ini + rnd(4) : ini[0] + rnd(5); if (!out.has(c)) want.add(c); }
+    const list = [...want];
+    const taken = new Set((await db.prepare(`SELECT UPPER(username) AS u FROM vouchers WHERE UPPER(username) IN (${list.map(() => "?").join(",")})`).all(...list)).map((x) => x.u));
+    for (const c of list) { if (out.size >= n) break; if (!taken.has(c)) out.add(c); }
+  }
+  return [...out];
+}
 export async function newVoucherCode(resellerId) {
   const r = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
   const ini = resellerInitials(r?.company_name);
