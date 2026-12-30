@@ -112,6 +112,24 @@ export const db = {
   },
 };
 
+/** Runs fn(q) inside one database transaction; q(sql, ...params) uses "?"
+ *  like db.prepare. Rolls everything back if fn throws. */
+export async function withTransaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const q = async (sql, ...params) => (await client.query(toPgSql(sql), normalizeParams(params)));
+    const out = await fn(q);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 const id = (prefix) => `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 const genCode = (len = 8) => {
   const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";

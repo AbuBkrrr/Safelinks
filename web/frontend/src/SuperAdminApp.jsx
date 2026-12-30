@@ -1,6 +1,6 @@
 import { fileUrl } from "./ui.jsx";
 import React, { useMemo, useState, useEffect } from "react";
-import { Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus, Megaphone } from "lucide-react";
+import { Trash2, Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus, Megaphone } from "lucide-react";
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
@@ -191,6 +191,24 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     try {
       await api.admin.setResellerStatus(id, status, days);
       notify(status === "active" ? `Reseller activated for ${days} days.` : "Reseller suspended.");
+      resellers.refetch();
+    } catch (err) { notify(err.message); }
+  }
+
+  async function resetResellerPassword(r) {
+    if (!window.confirm(`Give ${r.companyName} a new temporary password?\n\nTheir current password stops working at once.`)) return;
+    try {
+      const x = await api.admin.resetResellerPassword(r.id);
+      window.prompt(`New password for ${r.companyName} (${x.email}). Copy it and send it to them; it is shown only once. They can change it after logging in.`, x.password);
+    } catch (err) { notify(err.message); }
+  }
+  async function deleteReseller(r) {
+    const typed = window.prompt(`DELETE ${r.companyName}?\n\nThis permanently removes the account and everything in it: plans, ${r.voucherCount} vouchers, customers, routers, payments and messages. Their routers stop selling. This cannot be undone.\n\nType the company name to confirm:`);
+    if (typed === null) return;
+    if (typed.trim() !== String(r.companyName || "").trim()) { notify("The name didn't match. Nothing was deleted."); return; }
+    try {
+      await api.admin.deleteReseller(r.id, typed.trim());
+      notify(`${r.companyName} deleted.`);
       resellers.refetch();
     } catch (err) { notify(err.message); }
   }
@@ -523,6 +541,8 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           {r.status !== "active" && <Btn size="sm" variant="soft" tone={T.success} onClick={() => setResellerStatus(r.id, "active")}>Activate</Btn>}
                           {r.status !== "suspended" && <Btn size="sm" variant="soft" tone={T.danger} onClick={() => setResellerStatus(r.id, "suspended")}>Suspend</Btn>}
+                          <Btn size="sm" variant="outline" onClick={() => resetResellerPassword(r)}>Reset password</Btn>
+                          <Btn size="sm" variant="ghost" tone={T.danger} onClick={() => deleteReseller(r)}><Trash2 size={12} /> Delete</Btn>
                         </div>
                       </td>
                     </tr>

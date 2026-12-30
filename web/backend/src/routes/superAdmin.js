@@ -1,4 +1,5 @@
-import { db, id, genCode } from "../db.js";
+import { db, id, genCode, withTransaction } from "../db.js";
+import { hashPassword } from "../auth.js";
 import { json } from "../http.js";
 import { authenticate } from "../auth.js";
 import { effectiveRouterStatus } from "./router.js";
@@ -268,6 +269,62 @@ export function registerSuperAdminRoutes(router) {
       });
     }
     json(res, 200, { resellers });
+  });
+
+  // Super Admin: give a reseller a new temporary password (for when they
+  // are locked out). Shown once to the Super Admin, who passes it on.
+  router.post("/api/admin/resellers/:id/reset-password", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, email, company_name FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    const temp = genCode(10);
+    await db.prepare("UPDATE resellers SET password_hash = ? WHERE id = ?").run(hashPassword(temp), r.id);
+    await db.prepare("UPDATE password_reset_tokens SET used_at = ? WHERE reseller_id = ? AND used_at IS NULL").run(Date.now(), r.id);
+    console.log(`[security] super admin reset the password of reseller ${r.id}`);
+    json(res, 200, { ok: true, email: r.email, password: temp });
+  });
+
+  // Super Admin: delete a reseller and everything that belongs to them
+  // (plans, vouchers, customers, routers, payments...). One transaction:
+  // all or nothing. The client must send the company name to confirm.
+  router.post("/api/admin/resellers/:id/delete", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, company_name FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    if (String(body?.confirm || "").trim() !== String(r.company_name || "").trim()) {
+      return json(res, 400, { error: "Type the company name exactly to confirm" });
+    }
+    const rid = r.id;
+    try {
+      const counts = await withTransaction(async (q) => {
+        const n = {};
+        const del = async (label, sql, ...p) => { const x = await q(sql, ...p); n[label] = (n[label] || 0) + x.rowCount; };
+        const V = "SELECT id FROM vouchers WHERE reseller_id = ?";
+        const RT = "SELECT router_id FROM routers WHERE reseller_id = ?";
+        await del("sessions", `DELETE FROM sessions WHERE voucher_id IN (${V})`, rid);
+        await del("deliveries", `DELETE FROM delivery_logs WHERE voucher_id IN (${V})`, rid);
+        await del("router commands", `DELETE FROM router_commands WHERE router_id IN (${RT})`, rid);
+        await del("router sessions", `DELETE FROM router_sessions WHERE router_id IN (${RT})`, rid);
+        await del("support", "DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE reseller_id = ?)", rid);
+        await q("DELETE FROM wallet_tx WHERE customer_id IN (SELECT id FROM customers WHERE reseller_id = ?)", rid);
+        await q("DELETE FROM referrals WHERE referrer_reseller_id = ? OR referred_reseller_id = ?", rid, rid);
+        await q("UPDATE resellers SET referred_by = NULL WHERE referred_by = ?", rid);
+        await q("UPDATE product_keys SET used_by_reseller_id = NULL WHERE used_by_reseller_id = ?", rid);
+        await q("DELETE FROM notifications WHERE scope = ?", `reseller:${rid}`);
+        for (const t of ["renew_links", "client_devices", "active_sessions", "controller_sessions", "payments", "vouchers",
+          "customers", "promo_codes", "sales_agents", "pending_activations", "plans", "controllers", "router_metrics",
+          "installations", "pairing_codes", "routers", "license_payment_requests", "platform_fees", "messages",
+          "otp_codes", "verify_codes", "password_reset_tokens", "support_tickets"]) {
+          await del(t, `DELETE FROM ${t} WHERE reseller_id = ?`, rid);
+        }
+        await q("DELETE FROM resellers WHERE id = ?", rid);
+        return n;
+      });
+      console.log(`[security] super admin deleted reseller ${rid} (${r.company_name})`, JSON.stringify(counts));
+      json(res, 200, { ok: true, deleted: counts });
+    } catch (e) {
+      json(res, 500, { error: "Could not delete this reseller; nothing was changed. " + String(e.message || e) });
+    }
   });
 
   router.put("/api/admin/resellers/:id/status", async (req, res, { params, body }) => {

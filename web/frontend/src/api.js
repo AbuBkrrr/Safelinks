@@ -113,6 +113,8 @@ export const api = {
     resellers: () => get("/api/admin/resellers"),
     routersLive: () => get("/api/admin/routers/live"),
     setResellerStatus: (id, status, days) => put(`/api/admin/resellers/${id}/status`, { status, days }),
+    resetResellerPassword: (id) => post(`/api/admin/resellers/${id}/reset-password`, {}),
+    deleteReseller: (id, confirm) => post(`/api/admin/resellers/${id}/delete`, { confirm }),
     platformPlans: () => get("/api/admin/plans"),
     updatePlatformPlan: (id, body) => put(`/api/admin/platform-plans/${id}`, body),
     createPlatformPlan: (body) => post("/api/admin/plans", body),
@@ -178,6 +180,7 @@ export const api = {
   generateVouchers: (body) => post("/api/reseller/vouchers/generate", body),
     setVoucherStatus: (id, status) => put(`/api/reseller/vouchers/${id}/status`, { status }),
     deleteVoucher: (id) => del(`/api/reseller/vouchers/${id}`),
+    bulkDeleteVouchers: (ids) => post("/api/reseller/vouchers/bulk-delete", { ids }),
 
     sessions: () => get("/api/reseller/active-sessions"),
     activeSessions: () => get("/api/reseller/active-sessions"),

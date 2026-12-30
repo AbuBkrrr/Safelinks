@@ -237,8 +237,8 @@ export default function ResellerApp({ session, onExit, notify }) {
     } catch (err) { notify(err.message); }
   }
 
-  function downloadVouchersCsv() {
-    const list = (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
+  function downloadVouchersCsv(only) {
+    const list = Array.isArray(only) ? only : (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
     if (!list.length) return;
     const header = "Voucher Code,Password,Plan,Expires At\n";
     const rows = list.map(v => {
@@ -255,8 +255,8 @@ export default function ResellerApp({ session, onExit, notify }) {
     URL.revokeObjectURL(url);
   }
 
-  function downloadQrCodes() {
-    const list = (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
+  function downloadQrCodes(only) {
+    const list = Array.isArray(only) ? only : (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
     if (!list.length) return;
     const rid = session?.user?.id || session?.user?.resellerId || "";
     const cards = list.map(function(v) {
@@ -290,6 +290,20 @@ export default function ResellerApp({ session, onExit, notify }) {
     try {
       await api.reseller.setVoucherStatus(id, status);
       notify(`Voucher ${status === "active" ? "resumed" : "paused"} — router will pick this up on its next check-in.`);
+      vouchers.refetch();
+    } catch (err) { notify(err.message); }
+  }
+  const [selV, setSelV] = useState(() => new Set());
+  const toggleV = (id) => setSelV((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const selectedVouchers = () => (vouchers.data || []).filter((v) => selV.has(v.id));
+  async function deleteSelectedVouchers() {
+    const ids = [...selV];
+    if (!ids.length) return;
+    if (!window.confirm(`Delete ${ids.length} voucher${ids.length > 1 ? "s" : ""}?\n\nAnyone using them is disconnected and the codes stop working. This can't be undone.`)) return;
+    try {
+      const r = await api.reseller.bulkDeleteVouchers(ids);
+      notify(`${r.deleted} voucher${r.deleted === 1 ? "" : "s"} deleted.`);
+      setSelV(new Set());
       vouchers.refetch();
     } catch (err) { notify(err.message); }
   }
@@ -786,10 +800,26 @@ export default function ResellerApp({ session, onExit, notify }) {
               <button onClick={downloadQrCodes} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, cursor: 'pointer', padding: '5px 12px', fontSize: 12, fontWeight: 500 }}>Download QR Codes</button>
             </div>
           </div>{(vouchers.data || []).length} issued</Badge>}>
+          {selV.size > 0 && (
+            <div style={{ position: "sticky", top: 0, zIndex: 2, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "10px 12px", marginBottom: 10, borderRadius: 10, background: T.primary + "12", border: `1px solid ${T.primary}33` }}>
+              <b style={{ fontSize: 13 }}>{selV.size} selected</b>
+              <div style={{ flex: 1 }} />
+              <Btn size="sm" variant="outline" onClick={() => downloadVouchersCsv(selectedVouchers())}>Download CSV</Btn>
+              <Btn size="sm" variant="outline" onClick={() => downloadQrCodes(selectedVouchers())}>Download QR codes</Btn>
+              <Btn size="sm" variant="soft" tone={T.danger} onClick={deleteSelectedVouchers}><Trash2 size={12} /> Delete</Btn>
+              <Btn size="sm" variant="ghost" onClick={() => setSelV(new Set())}>Clear</Btn>
+            </div>
+          )}
           {vouchers.loading ? <Loading /> : (
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", color: T.sub, fontSize: 11.5, textTransform: "uppercase" }}>
+                  <th style={{ padding: "6px 8px", width: 28 }}>
+                    <input type="checkbox" aria-label="Select all vouchers"
+                      checked={(vouchers.data || []).length > 0 && selV.size === (vouchers.data || []).length}
+                      ref={(el) => { if (el) el.indeterminate = selV.size > 0 && selV.size < (vouchers.data || []).length; }}
+                      onChange={(e) => setSelV(e.target.checked ? new Set((vouchers.data || []).map((v) => v.id)) : new Set())} />
+                  </th>
                   <th style={{ padding: "6px 8px" }}>Voucher Code</th><th>Plan</th><th>Sessions</th><th>Expires</th><th>Status</th><th></th>
                 </tr>
               </thead>
@@ -797,7 +827,8 @@ export default function ResellerApp({ session, onExit, notify }) {
                 {(vouchers.data || []).map((v) => {
                   const revealed = revealPw[v.id];
                   return (
-                    <tr key={v.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                    <tr key={v.id} style={{ borderTop: `1px solid ${T.border}`, background: selV.has(v.id) ? T.primary + "0d" : undefined }}>
+                      <td style={{ padding: "10px 8px" }}><input type="checkbox" aria-label={"Select " + v.username} checked={selV.has(v.id)} onChange={() => toggleV(v.id)} /></td>
                       <td style={{ padding: "10px 8px", fontWeight: 600, fontFamily: "monospace" }}>{v.username}
                         <div style={{ fontWeight: 400, color: T.sub, fontSize: 11.5, fontFamily: "inherit" }}>{v.business}</div>
                       </td>

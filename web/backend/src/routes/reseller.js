@@ -165,6 +165,43 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     }
   });
 
+  // Delete many vouchers at once (tick boxes on the Vouchers tab).
+  // body: { ids: [voucherId, ...] } (up to 2000)
+  router.post("/api/reseller/vouchers/bulk-delete", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const ids = [...new Set((Array.isArray(body?.ids) ? body.ids : []).map(String))].slice(0, 2000);
+    if (!ids.length) return json(res, 400, { error: "Select at least one voucher" });
+    let deleted = 0;
+    const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      const ph = chunk.map(() => "?").join(",");
+      const rows = await db.prepare(`SELECT id, username FROM vouchers WHERE reseller_id = ? AND id IN (${ph})`).all(resellerId, ...chunk);
+      if (!rows.length) continue;
+      const vids = rows.map((r) => r.id), vph = vids.map(() => "?").join(",");
+      await db.prepare(`DELETE FROM sessions WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM client_devices WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM delivery_logs WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM payments WHERE user_type = 'voucher' AND user_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM vouchers WHERE reseller_id = ? AND id IN (${vph})`).run(resellerId, ...vids);
+      deleted += rows.length;
+      if (!routers.length) continue;
+      // Logins not yet on the router are simply cancelled; the rest are removed.
+      const rph = routers.map(() => "?").join(",");
+      for (const r of rows) {
+        await db.prepare(`UPDATE router_commands SET status = 'dropped' WHERE status = 'pending' AND type = 'create_user' AND router_id IN (${rph}) AND payload LIKE ?`)
+          .run(...routers.map((x) => x.router_id), `%"username":"${r.username}"%`);
+      }
+      const now = Date.now(), args = [];
+      for (const rt of routers) for (const r of rows) args.push(id("cmd"), rt.router_id, "delete_user", JSON.stringify({ username: r.username, sync: 1 }), "pending", now);
+      for (let j = 0; j < args.length; j += 600) {
+        const part = args.slice(j, j + 600);
+        await db.prepare(`INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES ${Array.from({ length: part.length / 6 }, () => "(?,?,?,?,?,?)").join(",")}`).run(...part);
+      }
+    }
+    json(res, 200, { ok: true, deleted });
+  });
+
   // --- Active sessions ---
   router.get("/api/reseller/sessions", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
