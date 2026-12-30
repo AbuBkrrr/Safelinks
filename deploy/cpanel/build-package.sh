@@ -26,5 +26,11 @@ if [ -f "$ROOT/dist/downloads/safelinks-installer.exe" ]; then
 else
   echo "!! No dist/downloads/safelinks-installer.exe: the Download button will not work on a private repo"
 fi
+if [ -f "$ROOT/dist/downloads/safelinks-installer.apk" ]; then
+  mkdir -p "$OUT/downloads" && cp "$ROOT/dist/downloads/safelinks-installer.apk" "$OUT/downloads/"
+  echo "== Included the Android app ($(du -h "$ROOT/dist/downloads/safelinks-installer.apk" | cut -f1))"
+else
+  echo "!! No dist/downloads/safelinks-installer.apk: the Android download will not work"
+fi
 ( cd "$ROOT/dist" && zip -qr safelinks-cpanel.zip safelinks-cpanel )
 ls -lh "$ROOT/dist/safelinks-cpanel.zip"

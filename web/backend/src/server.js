@@ -274,12 +274,16 @@ registerRadiusRoutes(router);
       (async () => {
         try {
           const info = await stat(resolved).catch(() => null);
-          // Apps are built by CI and published as the latest GitHub release;
-          // a file not shipped with the server redirects there.
+          // Apps ship with the server. DOWNLOADS_BASE may point at a public
+          // mirror; without one a missing file is a plain 404 (the GitHub
+          // repo is private, so redirecting there only showed GitHub's 404).
           if (!info || !info.isFile()) {
-            const base = (process.env.DOWNLOADS_BASE || "https://github.com/AbuBkrrr/Safelinks/releases/latest/download").replace(/\/$/, "");
-            res.writeHead(302, { Location: `${base}/${encodeURIComponent(path.basename(requested))}` });
-            return res.end();
+            if (process.env.DOWNLOADS_BASE) {
+              const base = process.env.DOWNLOADS_BASE.replace(/\/$/, "");
+              res.writeHead(302, { Location: `${base}/${encodeURIComponent(path.basename(requested))}` });
+              return res.end();
+            }
+            return json(res, 404, { error: "This download isn't available yet" });
           }
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",

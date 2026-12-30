@@ -4,7 +4,7 @@ import { T, Btn, Field, inputStyle } from "./ui.jsx";
 import { api, getSession } from "./api.js";
 import LanAutoPair from "./LanAutoPair.jsx";
 // Apps are built by CI from source and published as the latest GitHub release.
-const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "https://github.com/AbuBkrrr/Safelinks/releases/latest/download";
+const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "/downloads";
 
 const MODELS = ["MikroTik hAP ac2", "MikroTik hAP ac3", "GL.iNet (OpenWrt)", "Generic OpenWrt device", "TP-Link Omada", "Ubiquiti UniFi", "Ruijie / Reyee"];
 
@@ -246,7 +246,7 @@ function PairingFlow({ onComplete, onBack }) {
 
               <ol style={{ marginLeft: 18, marginBottom: 12, lineHeight: 1.85, fontSize: 12, color: "#664d03" }}>
                 <li>Click <b>Download installer</b> below</li>
-                <li>Open the downloaded <code style={{ background: "#fef3c7", padding: "1px 4px", borderRadius: 3 }}>SAFE_Links-Setup.exe</code> file</li>
+                <li>Open the downloaded <code style={{ background: "#fef3c7", padding: "1px 4px", borderRadius: 3 }}>safelinks-installer.exe</code> file</li>
                 <li style={{ color: "#9a3412", fontWeight: 600 }}>Windows will say <b>"Windows protected your PC"</b> — that's normal for new apps</li>
                 <li>Click <b>More info</b>, then click <b>Run anyway</b></li>
                 <li>Walk through the install wizard (defaults are fine)</li>

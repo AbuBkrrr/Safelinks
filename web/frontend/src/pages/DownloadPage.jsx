@@ -1,5 +1,5 @@
-// Apps are built by CI from source and published as the latest GitHub release.
-const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "https://github.com/AbuBkrrr/Safelinks/releases/latest/download";
+// Apps are built by CI and shipped with the server at /downloads (the repo is private).
+const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "/downloads";
 import React from 'react';
 
 const DownloadPage = () => {
@@ -12,14 +12,14 @@ const DownloadPage = () => {
       file: `${DOWNLOAD_BASE}/safelinks-installer.apk`,
       icon: '🤖',
       description: 'For Android phones and tablets (APK)',
-      size: '~25 MB'
+      size: '~5 MB'
     },
     {
       platform: 'Windows',
       file: `${DOWNLOAD_BASE}/safelinks-installer.exe`,
       icon: '🪟',
       description: 'For Windows 10/11 PCs (EXE)',
-      size: '~80 MB'
+      size: '~3 MB'
     }
   ];
 
