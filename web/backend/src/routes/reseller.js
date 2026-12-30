@@ -259,7 +259,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       wifiPassword: String(b.wifiPassword || "").slice(0, 63),
       wanMode: b.wanMode === "pppoe" ? "pppoe" : "dhcp",
       wanUser: String(b.wanUser || "").slice(0, 64), wanPass: String(b.wanPass || "").slice(0, 64),
-      wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "ether1",
+      wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "auto",
       adminMac: /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i.test(String(b.adminMac || "")) ? String(b.adminMac).toUpperCase() : "",
     };
     if (b.reset === true) config.reset = true;

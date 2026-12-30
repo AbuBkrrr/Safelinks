@@ -89,7 +89,7 @@ export async function buildSetupScript(req, pc) {
   const vals = {
     API: api, PORTAL: portal, RID: pc.reseller_id, CODE: pc.code,
     SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
-    WANMODE: cfg.wanMode === "pppoe" ? "pppoe" : "dhcp", WANIF: cfg.wanInterface || "ether1",
+    WANMODE: cfg.wanMode === "pppoe" ? "pppoe" : "dhcp", WANIF: cfg.wanInterface && cfg.wanInterface !== "ether1" ? cfg.wanInterface : "auto",
     WANUSER: cfg.wanUser || "", WANPASS: cfg.wanPass || "", ADMINMAC: cfg.adminMac || "", STATUSURL: routerStatusUrl(), STATUSKEY: process.env.ROUTER_STATUS_KEY || DEFAULT_STATUS_KEY,
     // Used only where the router can't make its own (:rndstr is RouterOS 7).
     SPAREPASS: Array.from({ length: 20 }, () => PASS_CHARS[randomInt(PASS_CHARS.length)]).join(""),

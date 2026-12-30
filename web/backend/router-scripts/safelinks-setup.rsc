@@ -32,8 +32,69 @@
 } on-error={}
 :if ([:len $slNewPass] < 12) do={ :set slNewPass "__SPAREPASS__" }
 
-# --- 1. WAN --------------------------------------------------------------
+# --- 1. WAN: find where the internet comes in ---------------------------
+# "auto" (the default): whichever port gets an address from the internet
+# side (port 1 first, then SFP/combo ports, then any other), else a 4G/LTE
+# SIM. A reseller never has to know which socket is "WAN".
+:global slLte ""
+:if ($slWanIf = "auto") do={
+    :set slWanIf ""
+    # Already set up before (setup run again): keep its internet port.
+    :local old [/ip dhcp-client find comment="SafeLinks WAN"]
+    :if ([:len $old] > 0) do={ :set slWanIf [/ip dhcp-client get ($old->0) interface] }
+}
+# 4G/LTE: pick the APN from the SIM's network (Nigeria), compiled at run
+# time so routers without LTE skip it. Done early: the modem needs the right
+# APN before it can connect.
+:do {
+    [:parse ":global slLte; :local l [/interface lte find]; :if ([:len \$l] > 0) do={ :set slLte [/interface lte get (\$l->0) name]; :local imsi \"\"; :do { :set imsi ([/interface lte monitor (\$l->0) once as-value]->\"imsi\") } on-error={}; :if ([:len \$imsi] = 0) do={ :do { :set imsi ([/interface lte info (\$l->0) once as-value]->\"imsi\") } on-error={} }; :local apn \"internet\"; :local op [:pick \$imsi 0 5]; :if (\$op = \"62130\") do={ :set apn \"web.gprs.mtnnigeria.net\" }; :if (\$op = \"62120\") do={ :set apn \"internet.ng.airtel.com\" }; :if (\$op = \"62150\") do={ :set apn \"gloflat\" }; :if (\$op = \"62160\") do={ :set apn \"9mobile\" }; :do { /interface lte apn remove [find name=safelinks] } on-error={}; /interface lte apn add name=safelinks apn=\$apn add-default-route=yes use-peer-dns=yes; /interface lte set \$l apn-profiles=safelinks disabled=no; :log info (\"safelinks: LTE SIM \" . \$op . \", APN \" . \$apn) }"]
+} on-error={}
+:if ([:len $slWanIf] = 0) do={
+    :for t from=1 to=45 do={
+        :if ([:len $slWanIf] = 0) do={
+            :if ($slWanMode = "pppoe") do={
+                # PPPoE: the first port with a cable in, port 1 first.
+                :foreach i in=[/interface ethernet find running=yes] do={
+                    :local n [/interface ethernet get $i name]
+                    :if ($n = "ether1" || [:len $slWanIf] = 0) do={ :set slWanIf $n }
+                }
+            } else={
+                # Ask for an address on every free port with a cable in.
+                :foreach i in=[/interface ethernet find running=yes] do={
+                    :local n [/interface ethernet get $i name]
+                    :if ([:len [/ip dhcp-client find interface=$n]] = 0 && [:len [/interface bridge port find interface=$n]] = 0) do={
+                        :do { /ip dhcp-client add interface=$n disabled=no comment="SafeLinks probe" } on-error={}
+                    }
+                }
+                :local best 9
+                :foreach c in=[/ip dhcp-client find status=bound] do={
+                    :local n [/ip dhcp-client get $c interface]
+                    :local rank 2
+                    :if ([:len [/interface bridge port find interface=$n]] > 0) do={ :set rank 9 }
+                    :if ($n ~ "sfp|combo") do={ :set rank 1 }
+                    :if ($n = "ether1") do={ :set rank 0 }
+                    :if ($rank < $best) do={ :set best $rank; :set slWanIf $n }
+                }
+            }
+            # No cable internet after ~20s: use the SIM if it is connected.
+            :if ([:len $slWanIf] = 0 && $t > 10 && [:len $slLte] > 0) do={
+                :do { :if ([[:parse (":return [/interface lte get [find name=\"" . $slLte . "\"] running]")]]) do={ :set slWanIf $slLte } } on-error={}
+            }
+            :if ([:len $slWanIf] = 0) do={ :delay 2s }
+        }
+    }
+    :if ([:len $slWanIf] = 0) do={
+        :if ([:len $slLte] > 0) do={ :set slWanIf $slLte } else={ :set slWanIf "ether1" }
+        :log warning ("safelinks: internet not found yet, using " . $slWanIf)
+    }
+}
+:do { /ip dhcp-client remove [find comment="SafeLinks probe" interface!=$slWanIf] } on-error={}
+:do { /ip dhcp-client set [find interface=$slWanIf] comment="SafeLinks WAN" } on-error={}
+:log info ("safelinks: internet port " . $slWanIf)
 :do { /interface bridge port remove [find interface=$slWanIf] } on-error={}
+:if ($slWanIf = $slLte) do={
+    # The SIM gives the address and route itself; no DHCP or PPPoE.
+} else={
 :if ($slWanMode = "pppoe") do={
     :do { /interface pppoe-client remove [find name="safelinks-pppoe"] } on-error={}
     /interface pppoe-client add name="safelinks-pppoe" interface=$slWanIf user=$slWanUser password=$slWanPass add-default-route=yes use-peer-dns=yes disabled=no
@@ -43,6 +104,7 @@
     } else={
         /ip dhcp-client enable [find interface=$slWanIf]
     }
+}
 }
 
 # Wait for the internet (after a reset this script runs at boot, before the
@@ -76,6 +138,11 @@
     :if ($n != $slWanIf && [:len [/interface bridge port find interface=$n]] = 0) do={
         :do { /interface bridge port add bridge="safelinks-bridge" interface=$n } on-error={}
     }
+}
+
+# Ports now on the customer side can't also ask for internet.
+:foreach c in=[/ip dhcp-client find] do={
+    :if ([:len [/interface bridge port find interface=[/ip dhcp-client get $c interface]]] > 0) do={ /ip dhcp-client remove $c }
 }
 
 # --- 3. WiFi: SSID + WPA2 + bridge membership, legacy and new packages ---

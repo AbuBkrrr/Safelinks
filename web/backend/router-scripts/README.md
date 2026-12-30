@@ -17,6 +17,15 @@ instead of stopping the import; before 6.43 (`output=user` missing) replies
 are saved to a file and read back; before RouterOS 7 (`:rndstr` missing) the
 admin password comes from the one-time script (`__SPAREPASS__`).
 
+**Internet port is found automatically** (`__WANIF__` = `auto`): the
+script asks for an address on every port with a cable in and uses the one
+that gets it (port 1 first, then SFP/combo, then any other), so SFP-fed and
+"internet in port 3" routers work. 4G/LTE models: the APN is set from the
+SIM's network (MTN, Airtel, Glo, 9mobile; otherwise "internet") and the SIM
+is used when no cable internet answers within ~20 s. Tested on CHR 7.25 with
+the internet on port 2 (found, purchase and login worked) and on 6.49; the
+LTE commands compile on 6.49 and 7.25, but no real SIM modem was tested.
+
 **Older than 6.42 (RouterOS 3, 4, 5, early 6):** the installer first moves
 the router to RouterOS 6.49 long-term, MikroTik's free update. The router
 downloads `routeros-<arch>-6.49.19.npk` from download.mikrotik.com (plain
