@@ -252,7 +252,6 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.post("/api/reseller/pairing-codes", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const b = body || {};
-    if (b.wifiPassword && String(b.wifiPassword).length < 8) return json(res, 400, { error: "WiFi password must be at least 8 characters (or empty for an open network)" });
     const r = await db.prepare("SELECT ssid, company_name FROM resellers WHERE id = ?").get(resellerId);
     const config = {
       ssid: String(b.ssid || r?.ssid || r?.company_name || "SafeLinks-WiFi").slice(0, 32),

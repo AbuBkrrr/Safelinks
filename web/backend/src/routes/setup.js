@@ -72,7 +72,7 @@ export async function buildOpenwrtScript(req, pc) {
   const api = apiBase(req), portal = portalBase();
   const vals = {
     API: api, PORTAL: portal, RID: pc.reseller_id, CODE: pc.code,
-    SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
+    SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: "" /* hotspot WiFi is always open: customers go straight to the payment page */,
     ADMINMAC: cfg.adminMac || "", HOSTS: scriptHosts(api, portal),
   };
   return readFileSync(OPENWRT_PATH, "utf8").replace(/__([A-Z]+)__/g, (m, k) => (k in vals ? shq(vals[k]) : m));
@@ -88,7 +88,7 @@ export async function buildSetupScript(req, pc) {
   if (portalHost.startsWith("www.")) hosts.add(portalHost.slice(4));
   const vals = {
     API: api, PORTAL: portal, RID: pc.reseller_id, CODE: pc.code,
-    SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: cfg.wifiPassword || "",
+    SSID: cfg.ssid || "SafeLinks-WiFi", WIFIPASS: "" /* hotspot WiFi is always open: customers go straight to the payment page */,
     WANMODE: cfg.wanMode === "pppoe" ? "pppoe" : "dhcp", WANIF: cfg.wanInterface && cfg.wanInterface !== "ether1" ? cfg.wanInterface : "auto",
     WANUSER: cfg.wanUser || "", WANPASS: cfg.wanPass || "", ADMINMAC: cfg.adminMac || "", STATUSURL: routerStatusUrl(), STATUSKEY: process.env.ROUTER_STATUS_KEY || DEFAULT_STATUS_KEY,
     // Used only where the router can't make its own (:rndstr is RouterOS 7).

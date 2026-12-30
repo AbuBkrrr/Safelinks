@@ -245,8 +245,8 @@
       <input id="cfg-ssid" type="text" placeholder="SAFE_Links-WiFi" />
     </div>
     <div class="field">
-      <label>WiFi password (min 8 characters)</label>
-      <input id="cfg-wifi-pass" type="text" placeholder="e.g. MyBusiness2026" />
+      <div style="font-size:12px;color:#94a3b8">The WiFi is open: customers join without a password and go straight to your payment page.</div>
+      <input id="cfg-wifi-pass" type="hidden" value="" />
     </div>
 
     <div class="btn-row">
@@ -706,7 +706,6 @@ document.getElementById('cfg-apply').onclick = async function() {
   var wifiPassword = document.getElementById('cfg-wifi-pass').value;
   if (!ip) return;
   if (!ssid) { cfgSetStatus('SSID is required', '#fc8181'); return; }
-  if (wifiPassword.length < 8) { cfgSetStatus('WiFi password must be at least 8 characters', '#fc8181'); return; }
   var __rid = localStorage.getItem('reseller_id') || '';
   if (!__rid) {
     __rid = __decodeJwtResellerId(localStorage.getItem('auth_token') || '');
@@ -750,8 +749,16 @@ document.getElementById('cfg-apply').onclick = async function() {
       (r.ok ? 'SUCCESS' : 'PARTIAL') + ' -- applied ' + r.applied + ', failed ' + r.failed + '\n\n' + tail,
       r.ok ? '#22c55e' : '#fbbf24'
     );
-    // Auto-run readiness check after Apply
-    runCheckStatus();
+    // After setup the router restarts as a hotspot on a new address
+    // (192.168.88.1) with a password SafeLinks keeps, so checking the old
+    // address would only time out. The dashboard shows it from now on.
+    if (r.ok) {
+      cfgSetStatus((r.ok ? 'SUCCESS' : 'PARTIAL') + ' -- applied ' + r.applied + ', failed ' + r.failed + '\n\n' + tail +
+        '\n\nDone. Customers can now join the WiFi "' + ssid + '" and the payment page opens by itself. ' +
+        'This router is now managed from your SafeLinks dashboard.', '#22c55e');
+    } else {
+      runCheckStatus();
+    }
   } catch (e) {
     cfgSetStatus('FAILED: ' + e, '#fc8181');
   }
@@ -853,7 +860,6 @@ async function _optBSaveSetupFile() {
   var ssid = document.getElementById('cfg-ssid').value.trim();
   var wifiPassword = document.getElementById('cfg-wifi-pass').value;
   if (!ssid) { cfgSetStatus('SSID is required', '#fc8181'); return; }
-  if (wifiPassword.length < 8) { cfgSetStatus('WiFi password must be at least 8 characters', '#fc8181'); return; }
 
   cfgSetStatus('Saving setup file...', '#fbbf24');
   invoke('installer_save_rsc', {

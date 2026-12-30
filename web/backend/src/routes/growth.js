@@ -237,7 +237,6 @@ export function registerGrowthRoutes(router) {
     if (!r) return json(res, 404, { error: "Router not found" });
     if (r.status !== "online") return json(res, 409, { error: "This router is offline. It must be online to receive the reset." });
     const b = body || {};
-    if (b.wifiPassword && String(b.wifiPassword).length < 8) return json(res, 400, { error: "WiFi password must be at least 8 characters (or empty for an open network)" });
     const last = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY created_at DESC LIMIT 1").get(r.router_id);
     let prev = {};
     try { prev = JSON.parse(last?.config || "{}"); } catch (_) {}

@@ -498,9 +498,9 @@ pub async fn installer_router_apply_config(
     if ssid.is_empty() || ssid.len() > 32 {
         return Err("SSID must be 1..32 characters".into());
     }
-    if wifi_password.len() < 8 {
-        return Err("WiFi password must be at least 8 characters".into());
-    }
+    // Hotspot WiFi is always open (customers go straight to the payment
+    // page); the backend ignores any password an older app sends.
+    let _ = &wifi_password;
 
     let mut log: Vec<String> = Vec::new();
     let mut applied = 0usize;

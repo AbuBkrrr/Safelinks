@@ -347,7 +347,6 @@ export function RouterSetupPanel({ notify, defaultSsid = "" }) {
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px,1fr))", gap: 10, alignItems: "end" }}>
         <Field label="WiFi name (SSID)"><input style={inputStyle} value={f.ssid} maxLength={32} onChange={(e) => setF({ ...f, ssid: e.target.value })} /></Field>
-        <Field label="WiFi password" hint="empty = open WiFi (normal for hotspots)"><input style={inputStyle} value={f.wifiPassword} onChange={(e) => setF({ ...f, wifiPassword: e.target.value })} /></Field>
         <Field label="Internet (WAN) on ether1">
           <select style={inputStyle} value={f.wanMode} onChange={(e) => setF({ ...f, wanMode: e.target.value })}><option value="dhcp">Automatic (DHCP)</option><option value="pppoe">PPPoE (username/password)</option></select>
         </Field>
