@@ -254,8 +254,10 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const b = body || {};
     const r = await db.prepare("SELECT ssid, company_name FROM resellers WHERE id = ?").get(resellerId);
     const config = {
-      ssid: String(b.ssid || r?.ssid || r?.company_name || "SafeLinks-WiFi").slice(0, 32),
-      wifiPassword: String(b.wifiPassword || "").slice(0, 63),
+      // A browser's saved router login can land in the WiFi name box
+      // ("admin"); never name a customer network that.
+      ssid: String((b.ssid && !/^(admin|root|user)$/i.test(String(b.ssid).trim()) ? b.ssid : "") || r?.ssid || r?.company_name || "SafeLinks-WiFi").slice(0, 32),
+      wifiPassword: "", // hotspot WiFi is always open; never store what an old app typed
       wanMode: b.wanMode === "pppoe" ? "pppoe" : "dhcp",
       wanUser: String(b.wanUser || "").slice(0, 64), wanPass: String(b.wanPass || "").slice(0, 64),
       wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "auto",

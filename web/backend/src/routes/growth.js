@@ -244,7 +244,7 @@ export function registerGrowthRoutes(router) {
     const config = {
       ...prev,
       ssid: String(b.ssid || prev.ssid || rs?.ssid || rs?.company_name || "SafeLinks-WiFi").slice(0, 32),
-      wifiPassword: b.wifiPassword !== undefined ? String(b.wifiPassword).slice(0, 63) : (prev.wifiPassword || ""),
+      wifiPassword: "", // hotspot WiFi is always open
       // The router makes its own admin password during setup and reports it
       // to SafeLinks only (Super Admin); resellers never see it.
       reset: true,
