@@ -66,7 +66,7 @@ export default function Signup({ onSuccess, onBack }) {
         <div style={{ marginTop: 12, marginBottom: 14 }}>
           <GoogleAuthButton onSuccess={(res) => onSuccess(res)} onError={(msg) => setError(msg)} />
         </div>
-        <div style={{ textAlign: "center", fontSize: 11.5, color: T.sub, marginBottom: 14 }}>— or sign up with email —</div>
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID && <div style={{ textAlign: "center", fontSize: 11.5, color: T.sub, marginBottom: 14 }}>— or sign up with email —</div>}
 
         <form onSubmit={submit} style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: 22 }}>
           <Field label="Company name"><input style={inputStyle} value={companyName} onChange={(e) => setCompanyName(e.target.value)} required autoFocus /></Field>

@@ -82,7 +82,7 @@ export default function Login({ tone, roleLabel, expectedRole, onSuccess, onBack
         <div style={{ marginBottom: 14 }}>
           <GoogleAuthButton onSuccess={(res) => onSuccess(res)} onError={(msg) => setError(msg)} />
         </div>
-        <div style={{ textAlign: "center", fontSize: 11.5, color: T.sub, marginBottom: 14 }}>— or log in with email —</div>
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID && <div style={{ textAlign: "center", fontSize: 11.5, color: T.sub, marginBottom: 14 }}>— or log in with email —</div>}
 
         <form onSubmit={submit} style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: 22 }}>
           <Field label="Email"><input style={inputStyle} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></Field>

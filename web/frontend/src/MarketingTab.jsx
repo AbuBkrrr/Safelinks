@@ -31,7 +31,7 @@ function Bars({ rows, fmt = (k) => k, max = 8 }) {
   ));
 }
 
-const SHARE_TEXT = "Start your own WiFi business. Turn an internet subscription into a business selling hotspot access; customers can pay by transfer, card or cash and get online instantly. Free 7-day trial:";
+const SHARE_TEXT = "Start your own WiFi business. Turn an internet subscription into a business selling hotspot access; customers can pay with OPay, transfer, card or cash and get online instantly. Free trial for new accounts:";
 function share(kind, url) {
   const t = encodeURIComponent(SHARE_TEXT), u = encodeURIComponent(url), both = encodeURIComponent(`${SHARE_TEXT} ${url}`);
   return { whatsapp: `https://wa.me/?text=${both}`, facebook: `https://www.facebook.com/sharer/sharer.php?u=${u}`, x: `https://twitter.com/intent/tweet?text=${t}&url=${u}`,

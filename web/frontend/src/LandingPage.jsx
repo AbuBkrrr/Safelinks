@@ -99,7 +99,7 @@ function PortalMockup() {
                 <div style={{ fontWeight: 800, fontSize: 13.5, color: S }}>{naira(p)}</div>
               </div>
             ))}
-            <div style={{ background: `linear-gradient(135deg, ${P}, ${S})`, color: "#fff", textAlign: "center", borderRadius: 12, padding: 11, fontWeight: 700, fontSize: 13.5, marginTop: 4 }}>Pay with card or transfer</div>
+            <div style={{ background: `linear-gradient(135deg, ${P}, ${S})`, color: "#fff", textAlign: "center", borderRadius: 12, padding: 11, fontWeight: 700, fontSize: 13.5, marginTop: 4 }}>Pay with OPay, card or transfer</div>
             <div style={{ textAlign: "center", fontSize: 12, color: T.sub, padding: "2px 0 6px" }}>Have a voucher? <b style={{ color: S }}>Enter code</b></div>
           </div>
         </div>
@@ -197,7 +197,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
   const fixed = useMemo(() => plans.filter((p) => p.billing_type !== "percent" && Number(p.price) > 0).sort((a, b) => a.price - b.price), [plans]);
 
   const features = [
-    [Banknote, "Paid straight to your bank", "Customers pay by card or bank transfer through Paystack. Your share settles to your own bank account automatically."],
+    [Banknote, "Paid straight to your bank", "Customers pay with OPay, card, bank transfer or USSD through Paystack. Your share settles to your own bank account automatically."],
     [Clock, "Cut off on time, every time", "When a customer's time ends, their internet stops and their phone shows your page to buy again. No arguments, no chasing."],
     [Printer, "Printed vouchers & scratch cards", "Sell for cash too. Print vouchers or cards in seconds; each one's time starts when it's first used."],
     [Users, "Sales agents", "Give vouchers to agents around your area and see what each one sells."],
@@ -207,14 +207,14 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
     [ShieldCheck, "No sharing, no tricks", "One paid login is one device. Passwords can't be passed around and extra routers behind a customer don't work."],
   ];
   const faqs = [
-    ["Do I need technical knowledge?", "No. You plug in a MikroTik router, download the SafeLinks Setup app on a Windows computer and click \"Set up router\". SafeLinks configures the WiFi, the payment page and the time limits for you. If you ever need to start over, there is a \"Reset & set up again\" button in your dashboard."],
-    ["What do I need to start?", "An internet connection (fibre, 4G/5G router or any line with an Ethernet cable), a MikroTik router, and a phone number on WhatsApp plus an email address to verify your account."],
+    ["Do I need technical knowledge?", "No. You plug in your router (MikroTik, or OpenWrt / GL.iNet), download the SafeLinks Setup app on a Windows computer and click \"Set up router\". TP-Link Omada and Ubiquiti UniFi connect from your dashboard instead. SafeLinks configures the WiFi, the payment page and the time limits for you. If you ever need to start over, there is a \"Reset & set up again\" button in your dashboard."],
+    ["What do I need to start?", "An internet connection (fibre, 4G/5G router or any line with an Ethernet cable), a router (MikroTik is best; OpenWrt / GL.iNet, TP-Link Omada and Ubiquiti UniFi also work), and a phone number on WhatsApp plus an email address to verify your account."],
     ["Which routers work?", "MikroTik routers are fully supported, from small hAP models to bigger ones for estates and campuses: RouterOS 6 and 7 set up in one click, and older MikroTiks are updated for free during setup. OpenWrt and GL.iNet routers work too, and TP-Link Omada or Ubiquiti UniFi controllers can be connected."],
-    ["How do I get paid?", "Add your bank account in the dashboard. Online payments by card or transfer go through Paystack and your share is sent to your bank automatically. Cash sales from vouchers and scratch cards are yours on the spot."],
+    ["How do I get paid?", "Add your bank account in the dashboard. Online payments by OPay, card, transfer or USSD go through Paystack and your share is sent to your bank automatically. Cash sales from vouchers and scratch cards are yours on the spot."],
     ["What does SafeLinks cost?", "Choose either a fixed plan paid in advance (you keep 100% of your sales) or pay as you go: no upfront fee, SafeLinks keeps a small percentage of each sale. Pay-as-you-go fees on cash sales are settled daily from your dashboard."],
     ["What happens when a customer's time runs out?", "Their internet stops automatically and their phone shows your page to buy again. When they pay, they're back online in seconds."],
     ["Can customers share one plan?", "No. Each login works on the number of devices the plan allows, and connecting another router or phone hotspot behind it doesn't pass the internet on."],
-    ["Can my customers buy without data or a bank app?", "Yes. Your page opens on the WiFi before they pay, so they can pay by card or bank transfer, or simply type in a voucher bought from you or your agent."],
+    ["Can my customers buy without data or a bank app?", "Yes. Your page opens on the WiFi before they pay, so they can pay with OPay, card or bank transfer, dial a USSD code, or simply type in a voucher bought from you or your agent."],
   ];
 
   return (
@@ -243,7 +243,7 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
             <span className="sl-eyebrow"><Wifi size={14} /> For anyone with an internet connection</span>
             <h1 className="sl-h1">Turn your internet into a <span className="sl-grad">WiFi business</span> that runs itself.</h1>
             <p className="sl-lead">
-              Sell WiFi by the hour, day or month to the people around you. SafeLinks sets up your router, takes payments by card and bank transfer, sends the money to your bank, and cuts customers off when their time ends. Automatically.
+              Sell WiFi by the hour, day or month to the people around you. SafeLinks sets up your router, takes payments by OPay, card, bank transfer and USSD, sends the money to your bank, and cuts customers off when their time ends. Automatically.
             </p>
             <div className="sl-cta-row">
               <button className="sl-btn sl-btn-main" onClick={onCreateAccount}>Start selling WiFi <ArrowRight size={18} /></button>
@@ -266,8 +266,8 @@ export default function LandingPage({ onCreateAccount, onLogin, onPickSuperAdmin
           <div className="sl-grid3">
             {[
               [UserPlus2, "Create your account", "Sign up, verify your WhatsApp number and email, choose a plan and set your WiFi prices."],
-              [RouterIcon, "Plug in and click \"Set up\"", "Connect your internet to a MikroTik router, open the SafeLinks Setup app and click once. Your branded WiFi is live in minutes."],
-              [Banknote, "Customers pay, you earn", "People connect, see your page, pay by card, transfer or voucher, and get online. You watch the sales come in."],
+              [RouterIcon, "Plug in and click \"Set up\"", "Connect your internet to your router (MikroTik, OpenWrt / GL.iNet and more), open the SafeLinks Setup app and click once. Your branded WiFi is live in minutes."],
+              [Banknote, "Customers pay, you earn", "People connect, see your page, pay by OPay, card, transfer or voucher, and get online. You watch the sales come in."],
             ].map(([I, t, d], i) => (
               <div key={t} className="sl-card">
                 <div className="sl-step-n">{i + 1}</div>
