@@ -67,7 +67,7 @@ function AgentLoginAuto() {
   React.useEffect(() => {
     try {
       const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
-      if (!clientId) { setMsg('Google sign-in not configured (VITE_GOOGLE_CLIENT_ID missing).'); return; }
+      if (!clientId) { setMsg('Google sign-in is not available yet. Please go back to the SafeLinks Setup app and sign in with your email and password.'); return; }
       const state = Math.random().toString(36).slice(2);
       sessionStorage.setItem('agent_oauth_state', state);
       const redirectUri = window.location.origin + '/agent-login-callback';

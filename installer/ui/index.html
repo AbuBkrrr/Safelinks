@@ -116,7 +116,7 @@
       <h2>Sign in to SAFE_Links</h2>
       <div class="sub">Use the reseller account you created at safelinks.com.ng</div>
       <div class="section">
-        <button id="btn-google" class="google" style="width:100%;">
+        <button id="btn-google" class="google" style="width:100%;display:none;">
           <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
             <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3c-1.6 4.7-6.1 8-11.3 8-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 7.9 3l5.7-5.7C34 6.3 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/>
             <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.1 7.9 3l5.7-5.7C34 6.3 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
@@ -126,7 +126,7 @@
           Continue with Google
         </button>
 
-        <div class="divider">or sign in with email</div>
+        <div class="divider" id="google-divider" style="display:none;">or sign in with email</div>
 
         <label for="in-email">Email</label>
         <input id="in-email" type="email" placeholder="you@example.com" autocomplete="username" />
@@ -308,6 +308,14 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 let routerState = null;
 let currentSession = null;
+
+// Show "Continue with Google" only when SafeLinks has Google sign-in set up.
+fetch('https://safelinks.com.ng/api/auth/providers').then(function (r) { return r.json(); }).then(function (p) {
+  if (p && p.google) {
+    document.getElementById('btn-google').style.display = 'flex';
+    document.getElementById('google-divider').style.display = '';
+  }
+}).catch(function () {});
 
 function show(screen) {
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 's-' + screen));
