@@ -532,7 +532,31 @@ document.getElementById('btnScan').onclick = async () => {
 };
 
 // ---------- Router configuration modal ----------
+// Turns a login/connection failure into advice a non-technical owner can
+// act on. Home routers (TP-Link Archer, Tenda, Huawei, ZTE...) refuse the
+// remote login SafeLinks uses and can't show a payment page anyway.
+function routerAdvice(err) {
+  var e = String(err || '');
+  var low = e.toLowerCase();
+  var loginFail = /authentication rejected|auth(entication)? failed|permission denied/.test(low);
+  var noConnect = /timed out connecting|connection refused|no route|unreachable|no common/.test(low);
+  if (!loginFail && !noConnect) return '';
+  var d = window.__cfgDevice || {};
+  var vendor = String(d.vendor || '').toLowerCase();
+  var isMikrotik = vendor.indexOf('mikrotik') !== -1 || vendor.indexOf('routerboard') !== -1;
+  if (isMikrotik && loginFail) {
+    return '\n\nThe router refused this password. If SafeLinks set up this MikroTik before, it has a new secret password: ' +
+      'see Super Admin > Live routers > Router password, or hold the router\'s reset button for 5 seconds and try again with the password blank.';
+  }
+  if (isMikrotik) return '';
+  return '\n\nThis looks like a home router (for example TP-Link, Tenda, Huawei or ZTE). These can\'t be set up by SafeLinks: ' +
+    'they don\'t allow the remote login it uses and can\'t show a payment page.\n\n' +
+    'SafeLinks sets up MikroTik and OpenWrt / GL.iNet routers. TP-Link Omada and Ubiquiti UniFi connect from your dashboard.\n\n' +
+    'You can still use this router as an extra WiFi access point behind your MikroTik: switch it to "Access Point" mode, ' +
+    'give its WiFi the same name with no password, and connect it with a cable to a MikroTik port (not port 1).';
+}
 function openCfgModal(device) {
+  window.__cfgDevice = device || null;
   document.getElementById('cfg-ip').textContent = device.ip;
   var st = document.getElementById('cfg-status');
   st.style.display = 'none';
@@ -604,7 +628,9 @@ async function runCheckStatus() {
       } catch (_) {}
     }
   } catch (e) {
-    checksEl.innerHTML = '<div style="color:#fc8181; font-size:12.5px;">Check failed: ' + e + '</div>';
+    var adv = routerAdvice(e);
+    checksEl.innerHTML = '<div style="color:#fc8181; font-size:12.5px;">Check failed: ' + e + '</div>' +
+      (adv ? '<div style="color:#cbd5e1; font-size:12.5px; white-space:pre-wrap; margin-top:6px;">' + adv.trim().replace(/</g, '&lt;') + '</div>' : '');
     var eStr = String(e).toLowerCase();
     if (eStr.indexOf('auth') !== -1 || eStr.indexOf('password') !== -1 || eStr.indexOf('login') !== -1 || eStr.indexOf('credential') !== -1) {
       var af = document.getElementById('cfg-admin-fields');
@@ -701,7 +727,7 @@ async function runTestSsh() {
     var r = await invoke('installer_router_test_ssh', { ip: ip, user: user, password: pass });
     cfgSetStatus('SUCCESS\n' + r.identity + '\n' + r.resource, '#22c55e');
   } catch (e) {
-    cfgSetStatus('FAILED: ' + e, '#fc8181');
+    cfgSetStatus('FAILED: ' + e + routerAdvice(e), '#fc8181');
   }
 }
 document.getElementById('cfg-test').onclick = runTestSsh;
@@ -768,7 +794,7 @@ document.getElementById('cfg-apply').onclick = async function() {
       runCheckStatus();
     }
   } catch (e) {
-    cfgSetStatus('FAILED: ' + e, '#fc8181');
+    cfgSetStatus('FAILED: ' + e + routerAdvice(e), '#fc8181');
   }
 };
 // ---------- end modal ----------
