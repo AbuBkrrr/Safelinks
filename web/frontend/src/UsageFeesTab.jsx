@@ -37,7 +37,7 @@ export default function UsageFeesTab() {
       {unchosen > 0 && (
         <div style={{ background: "#fffbeb", border: `1px solid ${T.warning}55`, color: "#92400e", borderRadius: 10, padding: "10px 14px", fontSize: 13 }}>
           <b>{unchosen} reseller{unchosen > 1 ? "s have" : " has"} not chosen a billing type</b> (their plan offers fixed monthly or pay-as-you-go).
-          Until they choose, they count as <b>fixed monthly</b> and no pay-as-you-go fees are recorded for them.
+          Until they choose, they are on <b>pay as you go</b> (no expiry date; SafeLinks takes its % of each sale).
         </div>
       )}
 

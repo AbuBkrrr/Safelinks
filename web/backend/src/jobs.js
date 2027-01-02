@@ -1,4 +1,4 @@
-import { startOfToday, sweepServicePause, sweepPrintedHold } from "./fees.js";
+import { startOfToday, sweepServicePause, sweepPrintedHold, BILLING_SQL } from "./fees.js";
 // Two lightweight recurring sweeps — not a job queue. This system has
 // no external side effects to retry with backoff (no payment gateway,
 // no automated email/WhatsApp sending), so a real queue library
@@ -62,10 +62,28 @@ export async function sweepRouterOfflineStatus() {
  *  sets status back to 'active'. */
 export async function sweepLicenseExpiry() {
   const now = Date.now();
+  // Pay as you go has no renewal date (SafeLinks is paid per sale), so only
+  // fixed-monthly licences expire. Someone suspended only because a trial or
+  // licence ran out, who is now on pay as you go, is switched back on.
+  const reactivated = await db.prepare(`
+    UPDATE resellers r SET status = 'active'
+    FROM platform_plans pp
+    WHERE pp.id = r.subscription_plan AND r.status = 'suspended'
+      AND r.notified_expiry IS NOT NULL AND r.notified_expiry = r.subscription_expiry
+      AND ${BILLING_SQL} = 'percent'
+    RETURNING r.id, r.company_name
+  `).all();
+  for (const r of reactivated) {
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), "super_admin", "payment", "Reseller back on (pay as you go)", `${r.company_name} was suspended when their licence ran out and is now active on pay as you go.`, now, 0, "usage");
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), `reseller:${r.id}`, "payment", "Your account is active again", "You're on pay as you go: no monthly fee, SafeLinks takes a small share of each sale.", now, 0, "license");
+  }
   const newlyExpired = await db.prepare(`
-    UPDATE resellers SET status = 'suspended', notified_expiry = subscription_expiry
-    WHERE status IN ('active', 'trial') AND subscription_expiry < ?
-      AND (notified_expiry IS NULL OR notified_expiry <> subscription_expiry)
+    UPDATE resellers r SET status = 'suspended', notified_expiry = subscription_expiry
+    WHERE r.status IN ('active', 'trial') AND r.subscription_expiry < ?
+      AND (r.notified_expiry IS NULL OR r.notified_expiry <> r.subscription_expiry)
+      AND NOT EXISTS (SELECT 1 FROM platform_plans pp WHERE pp.id = r.subscription_plan AND ${BILLING_SQL} = 'percent')
     RETURNING id, company_name, email
   `).all(now);
 

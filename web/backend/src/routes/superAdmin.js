@@ -319,7 +319,7 @@ export function registerSuperAdminRoutes(router) {
     const num = (x) => Math.round(Number(x || 0) * 100) / 100;
     const resellers = rs.map((r) => {
       const v = V[r.id] || {}, f = F[r.id] || {}, p = P[r.id] || {};
-      const billing = r.billing_type === "both" ? (r.billing_choice || null) : (r.billing_type || "fixed");
+      const billing = r.billing_type === "both" ? (r.billing_choice || (Number(r.fee_pct) > 0 ? "percent" : "fixed")) : (r.billing_type || "fixed");
       const overdue = num(f.overdue);
       return {
         id: r.id, companyName: r.company_name, email: r.email, status: r.status,

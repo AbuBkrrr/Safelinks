@@ -13,6 +13,13 @@
 import { db, id } from "./db.js";
 
 const DAY = 86400000;
+
+/** How a reseller pays, as SQL over `resellers r` joined to `platform_plans pp`.
+ *  A plan that offers both uses the reseller's choice; until they choose,
+ *  they are on pay as you go (if the plan has a %), otherwise fixed. */
+export const BILLING_SQL =
+  "(CASE WHEN pp.billing_type = 'both' AND COALESCE(pp.fee_pct,0) > 0 THEN COALESCE(r.billing_choice, 'percent')" +
+  " WHEN pp.billing_type = 'both' THEN 'fixed' ELSE pp.billing_type END)";
 const TZ_OFFSET_H = Number(process.env.BUSINESS_TZ_OFFSET ?? 1); // Africa/Lagos
 
 /** Start of the current business day (midnight local time), in ms. */
@@ -44,7 +51,7 @@ export async function settleFees(resellerId, { upTo = Date.now(), requestId = nu
 /** The reseller's percentage if they are on an active pay-as-you-go plan, else 0. */
 export async function resellerFeePct(resellerId) {
   const r = await db.prepare(
-    `SELECT (CASE WHEN pp.billing_type = 'both' THEN COALESCE(r.billing_choice, 'fixed') ELSE pp.billing_type END) AS billing_type, pp.fee_pct FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan
+    `SELECT ${BILLING_SQL} AS billing_type, pp.fee_pct FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan
      WHERE r.id = ?`
   ).get(resellerId);
   if (!r || r.billing_type !== "percent") return 0;
@@ -59,7 +66,7 @@ export const feeOf = (amount, pct) => Math.round(Number(amount) * pct) / 100;
  *  per voucher and per day of access stops "₦1 plan, ₦100 cash" tricks. */
 async function cashFloor(resellerId, durationMs) {
   const p = await db.prepare(
-    "SELECT pp.min_fee_voucher, pp.min_fee_day FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan WHERE r.id = ? AND (CASE WHEN pp.billing_type = 'both' THEN COALESCE(r.billing_choice, 'fixed') ELSE pp.billing_type END) = 'percent'"
+    `SELECT pp.min_fee_voucher, pp.min_fee_day FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan WHERE r.id = ? AND ${BILLING_SQL} = 'percent'`
   ).get(resellerId);
   if (!p) return 0;
   const days = Math.max(0, Number(durationMs || 0)) / DAY;
@@ -248,10 +255,10 @@ export async function sweepPrintedHold() {
 }
 
 /** How this reseller pays right now: "fixed" or "percent". A plan that
- *  offers both uses the reseller's own choice (fixed until they pick). */
+ *  offers both uses the reseller's own choice (pay as you go until they pick). */
 export async function resellerBilling(resellerId) {
   const r = await db.prepare(
-    `SELECT (CASE WHEN pp.billing_type = 'both' THEN COALESCE(r.billing_choice, 'fixed') ELSE pp.billing_type END) AS billing FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan WHERE r.id = ?`
+    `SELECT ${BILLING_SQL} AS billing FROM resellers r JOIN platform_plans pp ON pp.id = r.subscription_plan WHERE r.id = ?`
   ).get(resellerId);
   return r?.billing === "percent" ? "percent" : "fixed";
 }

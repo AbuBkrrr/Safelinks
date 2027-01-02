@@ -6,14 +6,14 @@
 import { db } from "./db.js";
 import { verifyToken } from "./auth.js";
 import { json } from "./http.js";
-import { feesDue } from "./fees.js";
+import { feesDue, resellerBilling } from "./fees.js";
 
 export async function resellerStanding(resellerId) {
   const r = await db.prepare("SELECT status, subscription_expiry FROM resellers WHERE id = ?").get(resellerId);
   if (!r) return { ok: false, reason: "not_found" };
   if (r.status === "suspended") return { ok: false, reason: "suspended" };
   if (r.status === "pending") return { ok: false, reason: "pending" };
-  if (r.subscription_expiry && Number(r.subscription_expiry) < Date.now()) return { ok: false, reason: "expired" };
+  if (r.subscription_expiry && Number(r.subscription_expiry) < Date.now() && (await resellerBilling(resellerId)) !== "percent") return { ok: false, reason: "expired" };
   return { ok: true };
 }
 

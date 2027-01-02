@@ -190,7 +190,7 @@ export default function ResellerApp({ session, onExit, notify }) {
   const accountPending = license.data?.status === "pending";
   const accountSuspended = license.data?.status === "suspended";
   const licenseExpired = license.data && !accountPending
-    ? (accountSuspended || (Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now()))
+    ? (accountSuspended || (license.data.billing !== "percent" && Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now()))
     : false;
   // Applies to everything the reseller charges their own end-users
   // (plans, vouchers, revenue) — NOT the platform license fee paid to
@@ -1339,7 +1339,7 @@ export default function ResellerApp({ session, onExit, notify }) {
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 16 }}>
                 <StatCard icon={Key} label="License key" value={license.data.license_key} tone={T.secondary} />
                 {license.data.billing === "percent"
-                  ? <StatCard icon={Clock} label="Billing" value={`Pay as you go · ${Number((platformPlans.data || []).find((p) => p.id === license.data.subscription_plan).fee_pct)}% of sales`} tone={T.success} />
+                  ? <StatCard icon={Clock} label="Billing" value={`Pay as you go · ${Number((platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.fee_pct || 0)}% of sales`} tone={T.success} />
                   : <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />}
                 <StatCard icon={Package} label="Current tier" value={(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.name || license.data.subscription_plan} tone={T.primary} />
               </div>
