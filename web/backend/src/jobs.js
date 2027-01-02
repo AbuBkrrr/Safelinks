@@ -233,6 +233,11 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
   const routerTimer = setInterval(() => {
     sweepRouterOfflineStatus().catch((err) => console.error("Router offline sweep failed:", err.message));
   }, routerSweepMs);
+  // Also once shortly after start, so a deploy applies licence changes now.
+  const firstLicenseSweep = setTimeout(() => {
+    sweepLicenseExpiry().catch((err) => console.error("License expiry sweep failed:", err.message));
+  }, 30_000);
+  firstLicenseSweep.unref?.();
   const licenseTimer = setInterval(() => {
     sweepLicenseExpiry().catch((err) => console.error("License expiry sweep failed:", err.message));
     sweepOwedFees().catch((err) => console.error("Owed fees sweep failed:", err.message));
@@ -254,5 +259,5 @@ export function startScheduler({ routerSweepMs = 30_000, licenseSweepMs = 60 * 6
     sweepExpiryReminders().catch((err) => console.error("Reminder sweep failed:", err.message));
     sweepDailySummary().catch((err) => console.error("Daily summary failed:", err.message));
   }, 60_000);
-  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearInterval(voucherTimer); clearInterval(pauseTimer); clearInterval(growthTimer); clearInterval(controllerTimer); };
+  return () => { clearInterval(routerTimer); clearInterval(licenseTimer); clearTimeout(firstLicenseSweep); clearInterval(voucherTimer); clearInterval(pauseTimer); clearInterval(growthTimer); clearInterval(controllerTimer); };
 }
