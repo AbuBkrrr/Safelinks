@@ -294,6 +294,13 @@ export async function migrate() {
     -- On a plan that offers both ways to pay, which one the reseller picked.
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS billing_choice TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;
+    -- Flat fee paid each time a reseller generates a batch of vouchers.
+    CREATE TABLE IF NOT EXISTS voucher_gen_fees (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
+      amount REAL NOT NULL, plan_id TEXT NOT NULL, count INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', created_at BIGINT NOT NULL, paid_at BIGINT, used_at BIGINT
+    );
+    ALTER TABLE voucher_gen_fees ADD COLUMN IF NOT EXISTS voucher_ids TEXT;
     ALTER TABLE resellers ADD COLUMN IF NOT EXISTS printed_held_at BIGINT;
     ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS sale_price REAL;
     ALTER TABLE routers ADD COLUMN IF NOT EXISTS admin_pass TEXT;

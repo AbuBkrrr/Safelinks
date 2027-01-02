@@ -281,6 +281,11 @@ export function registerPaymentRoutes(router) {
     // anything. Previously ANY signed event with a reference (charge.failed,
     // refunds, ...) marked the payment paid and issued a voucher.
     if (body?.event !== "charge.success" || body?.data?.status !== "success") return json(res, 200, { ok: true });
+    if (String(reference).startsWith("VGEN-")) {
+      // Voucher-generation fee: make the batch even if the reseller closed the page.
+      try { await (await import("./reseller.js")).fulfilVoucherGenFee(reference); } catch (e) { console.error("[vgen webhook]", e.message); }
+      return json(res, 200, { ok: true });
+    }
     const row = await db.prepare("SELECT * FROM payments WHERE reference = ?").get(reference);
     if (row && Number(body.data.amount) / 100 + 1e-9 < Number(row.amount)) {
       console.error("[paystack webhook] underpaid", reference, body.data.amount, row.amount);

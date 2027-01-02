@@ -180,6 +180,7 @@ export const api = {
   reseller: {
     vouchers: () => get("/api/reseller/vouchers"),
   generateVouchers: (body) => post("/api/reseller/vouchers/generate", body),
+  confirmVoucherGeneration: (reference) => post("/api/reseller/vouchers/generate/confirm", { reference }),
     setVoucherStatus: (id, status) => put(`/api/reseller/vouchers/${id}/status`, { status }),
     deleteVoucher: (id) => del(`/api/reseller/vouchers/${id}`),
     bulkDeleteVouchers: (ids) => post("/api/reseller/vouchers/bulk-delete", { ids }),

@@ -91,16 +91,14 @@ async function queueUnbindForVoucher(voucherId, resellerId) {
   } catch (_) {}
 }
 
-export function registerResellerRoutes(router) {
-  // --- Vouchers ---
-  router.post("/api/reseller/vouchers/generate", async (req, res, { body }) => {
-  const resellerId = requireReseller(req, res); if (!resellerId) return;
-  const { planId } = body;
-  const count = Math.floor(Number(body.count));
-  if (!count || !planId) return json(res, 400, { error: "count and planId required" });
-  if (count < 1 || count > 500) return json(res, 400, { error: "You can generate 1 to 500 vouchers at a time" });
-  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(planId, resellerId);
-  if (!plan) return json(res, 404, { error: "Plan not found" });
+export function voucherGenFee() {
+  const v = Number(process.env.VOUCHER_GEN_FEE ?? 500);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/** Make a batch of printed vouchers and put them on the reseller's routers. */
+export async function generateVoucherBatch(resellerId, plan, count) {
+  const planId = plan.id;
   const now = Date.now();
   // Shelf life for unsold printed vouchers; the plan's own time starts at first login.
   const expiresAt = now + 180 * 86400e3;
@@ -127,8 +125,84 @@ export function registerResellerRoutes(router) {
       await db.prepare(`INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES ${Array.from({ length: part.length / 6 }, () => "(?,?,?,?,?,?)").join(",")}`).run(...part);
     }
   }
-  json(res, 200, { count: vouchers.length, vouchers });
+  return vouchers;
+}
+
+/** Check a voucher-generation fee with Paystack and, once paid, make its
+ *  batch. Safe to call twice (return page and webhook): only one wins. */
+export async function fulfilVoucherGenFee(reference, resellerId = null) {
+  const row = await db.prepare("SELECT * FROM voucher_gen_fees WHERE reference = ?").get(reference);
+  if (!row || (resellerId && row.reseller_id !== resellerId)) return { error: "Payment not found", status: 404 };
+  if (row.status === "used") return batchOf(row);
+  const paystack = await import("../payments/paystack.js");
+  const v = await paystack.verifyPayment(reference);
+  if (!v.paid) return { error: "The payment hasn't gone through yet. If you were charged, wait a minute and refresh.", status: 402 };
+  if (Number(v.amountMajor) + 1e-9 < Number(row.amount)) return { error: "The amount paid was too small", status: 402 };
+  const now = Date.now();
+  const claim = await db.prepare("UPDATE voucher_gen_fees SET status = 'used', paid_at = ?, used_at = ? WHERE id = ? AND status <> 'used'").run(now, now, row.id);
+  if (claim.changes !== 1) return batchOf(await db.prepare("SELECT * FROM voucher_gen_fees WHERE id = ?").get(row.id));
+  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(row.plan_id, row.reseller_id);
+  if (!plan) return { error: "That plan was deleted. Contact support for a refund.", status: 409 };
+  const vouchers = await generateVoucherBatch(row.reseller_id, plan, Number(row.count));
+  await db.prepare("UPDATE voucher_gen_fees SET voucher_ids = ? WHERE id = ?").run(JSON.stringify(vouchers.map((v) => v.id)), row.id);
+  return { count: vouchers.length, vouchers };
+}
+
+/** The vouchers a paid fee already made (the other caller made them). */
+async function batchOf(row) {
+  let ids = [];
+  try { ids = JSON.parse(row.voucher_ids || "[]"); } catch (_) {}
+  if (!ids.length) return { generating: true }; // still being made: ask again shortly
+  const vouchers = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    vouchers.push(...await db.prepare(`SELECT id, username, password, plan_id, expires_at FROM vouchers WHERE id IN (${part.map(() => "?").join(",")})`).all(...part));
+  }
+  return { count: vouchers.length, vouchers };
+}
+
+export function registerResellerRoutes(router) {
+  // --- Vouchers ---
+  // Generating a batch costs a flat fee (VOUCHER_GEN_FEE, default ₦500),
+  // paid online first. Without Paystack set up, there is no fee.
+  router.post("/api/reseller/vouchers/generate", async (req, res, { body }) => {
+  const resellerId = requireReseller(req, res); if (!resellerId) return;
+  const { planId } = body;
+  const count = Math.floor(Number(body.count));
+  if (!count || !planId) return json(res, 400, { error: "count and planId required" });
+  if (count < 1 || count > 500) return json(res, 400, { error: "You can generate 1 to 500 vouchers at a time" });
+  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(planId, resellerId);
+  if (!plan) return json(res, 404, { error: "Plan not found" });
+  const fee = voucherGenFee();
+  const paystack = await import("../payments/paystack.js");
+  if (!(fee > 0) || !paystack.isEnabled()) {
+    const vouchers = await generateVoucherBatch(resellerId, plan, count);
+    return json(res, 200, { count: vouchers.length, vouchers });
+  }
+  const r = await db.prepare("SELECT email FROM resellers WHERE id = ?").get(resellerId);
+  const now = Date.now();
+  const reference = "VGEN-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+  await db.prepare("INSERT INTO voucher_gen_fees (id,reseller_id,reference,amount,plan_id,count,status,created_at) VALUES (?,?,?,?,?,?,?,?)")
+    .run(id("vgf"), resellerId, reference, fee, planId, count, "pending", now);
+  try {
+    const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+    const init = await paystack.initiatePayment({ amountMajor: fee, currency: "NGN", email: r.email, reference,
+      callbackUrl: `${app}/?genpay=1`, metadata: { purpose: "voucher_generation", reseller_id: resellerId } });
+    json(res, 200, { needsPayment: true, amount: fee, reference, checkoutUrl: init.authorizationUrl });
+  } catch (e) {
+    await db.prepare("UPDATE voucher_gen_fees SET status = 'failed' WHERE reference = ?").run(reference);
+    json(res, 502, { error: e.message || "Could not start the payment" });
+  }
 });
+
+  // After paying: check the payment with Paystack, then make the batch
+  // (once: a reference can only be used one time).
+  router.post("/api/reseller/vouchers/generate/confirm", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const out = await fulfilVoucherGenFee(String(body?.reference || ""), resellerId);
+    if (out.error) return json(res, out.status || 400, { error: out.error });
+    json(res, 200, out);
+  });
 
 router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;

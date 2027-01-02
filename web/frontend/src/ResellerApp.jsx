@@ -231,11 +231,39 @@ export default function ResellerApp({ session, onExit, notify }) {
     if (!voucherGenForm.planId) return notify("Choose a plan first.");
     try {
       const res = await api.reseller.generateVouchers(voucherGenForm);
+      if (res.needsPayment) {
+        // A flat fee per batch, paid on Paystack; the vouchers are made when they come back.
+        if (!window.confirm(`Pay ₦${Number(res.amount).toLocaleString()} to generate ${voucherGenForm.count || ""} vouchers?`.replace("  ", " "))) return;
+        window.location.href = res.checkoutUrl;
+        return;
+      }
       setGeneratedVouchers(res.vouchers);
       notify(`Generated ${res.count} vouchers.`);
       vouchers.refetch();
     } catch (err) { notify(err.message); }
   }
+
+  // Back from paying the generation fee: make the batch now.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const ref = p.get("reference") || p.get("trxref");
+    if (!p.get("genpay") || !ref) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    setTab("vouchers");
+    notify("Payment received. Generating your vouchers…");
+    let tries = 0;
+    const attempt = () => api.reseller.confirmVoucherGeneration(ref).then((res) => {
+      if (res.generating && ++tries < 15) return setTimeout(attempt, 2000);
+      if (res.vouchers?.length) setGeneratedVouchers(res.vouchers);
+      notify(res.generating ? "Your vouchers are being made. They'll appear in the list shortly." : `Generated ${res.count} vouchers.`);
+      vouchers.refetch();
+    }).catch((err) => {
+      // Paystack can take a moment to confirm.
+      if (/hasn't gone through/.test(err.message) && ++tries < 8) return setTimeout(attempt, 3000);
+      notify(err.message);
+    });
+    attempt();
+  }, []);
 
   function downloadVouchersCsv(only) {
     const list = Array.isArray(only) ? only : (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
