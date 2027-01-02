@@ -292,7 +292,7 @@ export function registerSuperAdminRoutes(router) {
     const r = await db.prepare("SELECT id, company_name FROM resellers WHERE id = ?").get(params.id);
     if (!r) return json(res, 404, { error: "Reseller not found" });
     if (String(body?.confirm || "").trim() !== String(r.company_name || "").trim()) {
-      return json(res, 400, { error: "Type the company name exactly to confirm" });
+      return json(res, 400, { error: "Type the WiFi business name exactly to confirm" });
     }
     const rid = r.id;
     try {

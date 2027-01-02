@@ -203,7 +203,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     } catch (err) { notify(err.message); }
   }
   async function deleteReseller(r) {
-    const typed = window.prompt(`DELETE ${r.companyName}?\n\nThis permanently removes the account and everything in it: plans, ${r.voucherCount} vouchers, customers, routers, payments and messages. Their routers stop selling. This cannot be undone.\n\nType the company name to confirm:`);
+    const typed = window.prompt(`DELETE ${r.companyName}?\n\nThis permanently removes the account and everything in it: plans, ${r.voucherCount} vouchers, customers, routers, payments and messages. Their routers stop selling. This cannot be undone.\n\nType the WiFi business name to confirm:`);
     if (typed === null) return;
     if (typed.trim() !== String(r.companyName || "").trim()) { notify("The name didn't match. Nothing was deleted."); return; }
     try {
