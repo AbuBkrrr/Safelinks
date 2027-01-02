@@ -518,7 +518,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", color: T.sub, fontSize: 11.5, textTransform: "uppercase", letterSpacing: 0.4 }}>
-                  <th style={{ padding: "6px 8px" }}>Company</th><th>License key</th><th>Plan</th><th>Vouchers</th><th>Status</th><th>Expiry</th><th></th>
+                  <th style={{ padding: "6px 8px" }}>WiFi business</th><th>License key</th><th>Plan</th><th>Vouchers</th><th>Status</th><th>Expiry</th><th></th>
                 </tr>
               </thead>
               <tbody>

@@ -304,7 +304,7 @@ export function registerAuthRoutes(router) {
     if (phone) phone = String(phone).trim();
 
     if (!email || !password || !companyName) {
-      return json(res, 400, { error: "email, password, and companyName are required" });
+      return json(res, 400, { error: "WiFi business name, email and password are required" });
     }
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       return json(res, 400, { error: "That doesn't look like a valid email address" });

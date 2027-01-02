@@ -69,14 +69,14 @@ export default function Signup({ onSuccess, onBack }) {
         {import.meta.env.VITE_GOOGLE_CLIENT_ID && <div style={{ textAlign: "center", fontSize: 11.5, color: T.sub, marginBottom: 14 }}>— or sign up with email —</div>}
 
         <form onSubmit={submit} style={{ background: T.card, border: `1px solid ${T.border}`, borderRadius: 14, padding: 22 }}>
-          <Field label="Company name"><input style={inputStyle} value={companyName} onChange={(e) => setCompanyName(e.target.value)} required autoFocus /></Field>
+          <Field label="WiFi business name" hint="The name your customers will see, e.g. Musa WiFi Hub"><input style={inputStyle} value={companyName} onChange={(e) => setCompanyName(e.target.value)} required autoFocus /></Field>
           <Field label="Email"><input style={inputStyle} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></Field>
           <Field label="Phone (WhatsApp)" hint="Required — used to deliver credentials and recover your account.">
             <input style={inputStyle} type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+2348000000000" required />
           </Field>
           <Field label="Password" hint="At least 8 characters"><input style={inputStyle} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required /></Field>
           <Field label="Confirm password"><input style={inputStyle} type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required /></Field>
-          <Field label="Referral code (optional)"><input style={{ ...inputStyle, fontFamily: "monospace", letterSpacing: 1 }} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="e.g. NAIROBI1" /></Field>
+          <Field label="Referral code (optional)"><input style={{ ...inputStyle, fontFamily: "monospace", letterSpacing: 1 }} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="e.g. KANO1" /></Field>
 
           <div style={{ borderTop: `1px solid ${T.border}`, marginTop: 4, paddingTop: 14 }}>
             <Field label="Security question">
