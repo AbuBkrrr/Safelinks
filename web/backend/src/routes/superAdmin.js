@@ -1,8 +1,14 @@
-import { db, id, genCode } from "../db.js";
+import { db, id, genCode, withTransaction } from "../db.js";
+import { hashPassword } from "../auth.js";
 import { json } from "../http.js";
 import { authenticate } from "../auth.js";
 import { effectiveRouterStatus } from "./router.js";
 import { saveUpload } from "../uploads.js";
+
+// Platform plan billing: "fixed" monthly fee, or "percent" of every sale.
+const billingType = (v) => (v === "fixed" || v === "percent" || v === "both" ? v : null);
+const minFee = (v) => (v === undefined || v === null || v === "" || !(Number(v) >= 0) ? null : Math.min(100000, Number(v)));
+const feePct = (v) => (v == null || v === "" || !(Number(v) >= 0 && Number(v) <= 50) ? null : Math.round(Number(v) * 100) / 100);
 
 function requireSuperAdmin(req, res) {
   const auth = authenticate(req, "super_admin");
@@ -52,11 +58,12 @@ async function lookupGeo(ip) {
 export function registerSuperAdminRoutes(router) {
   // ── License plans CRUD — Super Admin manages tier features + limits ──
   router.get("/api/admin/plans", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare("SELECT * FROM platform_plans ORDER BY id ASC").all();
     return json(res, 200, {
       plans: rows.map(r => ({
         ...r,
-        price: r.monthly_price_ngn,
+        price: r.price,
         maxClients: r.max_clients,
         maxDevicesPerClient: r.max_devices ?? r.max_devices_per_client,
         maxRouters: r.max_routers,
@@ -67,26 +74,59 @@ export function registerSuperAdminRoutes(router) {
     });
   });
 
+  // Money resellers have paid SafeLinks: licences (online or confirmed
+  // transfers) and pay-as-you-go fees. Referral bonuses and product-key
+  // activations are not income, so they're left out.
+  router.get("/api/admin/revenue", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const rows = await db.prepare(`
+      SELECT p.id, p.user_id AS reseller_id, r.company_name, p.amount, p.currency, p.method, p.note, p.purpose_kind,
+             COALESCE(p.paid_at, p.time) AS at
+      FROM payments p LEFT JOIN resellers r ON r.id = p.user_id
+      WHERE p.user_type = 'reseller' AND p.status IN ('paid','completed')
+        AND (p.note IN ('license','License renewal','Pay-as-you-go fees') OR p.purpose_kind = 'fees')
+      ORDER BY COALESCE(p.paid_at, p.time) DESC`).all();
+    const now = Date.now(), d = new Date();
+    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const sum = (since) => rows.filter((r) => Number(r.at) >= since).reduce((t, r) => t + Number(r.amount || 0), 0);
+    const items = rows.map((r) => ({ ...r, kind: /licen/i.test(r.note || "") ? "License" : "Fees" }));
+    json(res, 200, {
+      today: sum(now - (now - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime())),
+      month: sum(monthStart), last30: sum(now - 30 * 86400000), allTime: sum(0),
+      count30: rows.filter((r) => Number(r.at) >= now - 30 * 86400000).length,
+      recent: items.slice(0, 20),
+    });
+  });
+
   router.put("/api/admin/plans/:id", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
     const b = body || {};
     try {
       await db.prepare(`UPDATE platform_plans SET
         name = COALESCE(?, name),
         description = COALESCE(?, description),
             max_devices = COALESCE(?, max_devices),
+        max_devices_per_client = COALESCE(?, max_devices_per_client),
         max_clients = COALESCE(?, max_clients),
         max_routers = COALESCE(?, max_routers),
         max_vouchers = COALESCE(?, max_vouchers),
         bandwidth_cap_mbps = COALESCE(?, bandwidth_cap_mbps),
-        features = COALESCE(?::jsonb, features)
+        features = COALESCE(?::jsonb, features),
+        billing_type = COALESCE(?, billing_type),
+        fee_pct = COALESCE(?, fee_pct),
+        min_fee_voucher = COALESCE(?, min_fee_voucher),
+        min_fee_day = COALESCE(?, min_fee_day)
         WHERE id = ?`).run(
         b.name || null, b.description || null,
+        b.maxDevices == null ? null : Number(b.maxDevices),
         b.maxDevices == null ? null : Number(b.maxDevices),
         b.maxClients == null ? null : Number(b.maxClients),
         b.maxRouters == null ? null : Number(b.maxRouters),
         b.maxVouchers == null ? null : Number(b.maxVouchers),
         b.bandwidthCapMbps == null ? null : Number(b.bandwidthCapMbps),
         b.features ? JSON.stringify(b.features) : null,
+        billingType(b.billingType), feePct(b.feePct),
+        minFee(b.minFeeVoucher), minFee(b.minFeeDay),
         params.id);
       return json(res, 200, { ok: true });
     } catch (e) {
@@ -96,15 +136,18 @@ export function registerSuperAdminRoutes(router) {
   });
 
   router.post("/api/admin/plans", async (req, res, { body }) => {
+    if (!requireSuperAdmin(req, res)) return;
     const b = body || {};
     if (!b.id || !b.name) return json(res, 400, { error: "id and name required" });
-    await db.prepare(`INSERT INTO platform_plans (id, name, description, monthly_price_ngn, yearly_price_ngn, max_devices, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+    if (await db.prepare("SELECT 1 FROM platform_plans WHERE id = ?").get(b.id)) return json(res, 409, { error: "A plan with that id already exists" });
+    await db.prepare(`INSERT INTO platform_plans (id, name, description, price, max_devices, max_devices_per_client, max_clients, max_routers, max_vouchers, bandwidth_cap_mbps, features, billing_type, fee_pct, min_fee_voucher, min_fee_day)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       b.id, b.name, b.description || "",
-      Number(b.monthlyPriceNgn || 0), Number(b.yearlyPriceNgn || 0),
-      Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
+      Number(b.price ?? b.monthlyPriceNgn ?? 0),
+      Number(b.maxDevices || 5), Number(b.maxDevices || 5), Number(b.maxClients || 100), Number(b.maxRouters || 1),
       Number(b.maxVouchers || 200), Number(b.bandwidthCapMbps || 50),
-      JSON.stringify(b.features || {}));
+      JSON.stringify(b.features || {}),
+      billingType(b.billingType) || "fixed", feePct(b.feePct) ?? 0, minFee(b.minFeeVoucher) ?? 2, minFee(b.minFeeDay) ?? 5);
     return json(res, 201, { ok: true, id: b.id });
   });
 
@@ -132,7 +175,59 @@ export function registerSuperAdminRoutes(router) {
   });
 
   // GET /api/admin/routers/live — per-router metrics + connection status
+  // Which reseller identity checks are switched on (they need a way to send).
+  router.get("/api/admin/verification-status", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const { whatsappConfigured } = await import("../notify.js");
+    const { emailConfigured } = await import("../email.js");
+    json(res, 200, { whatsapp: whatsappConfigured(), email: emailConfigured() });
+  });
+  // Mark a reseller verified by hand (e.g. checked on a call).
+  router.post("/api/admin/resellers/:id/verified", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, phone FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    if (body?.email) await db.prepare("UPDATE resellers SET email_verified = TRUE WHERE id = ?").run(r.id);
+    if (body?.phone) {
+      const { normalizePhone } = await import("../notify.js");
+      const p = normalizePhone(body.phoneNumber || r.phone);
+      if (!p) return json(res, 400, { error: "No valid phone number" });
+      try { await db.prepare("UPDATE resellers SET phone_verified = TRUE, verified_phone = ? WHERE id = ?").run(p, r.id); }
+      catch (_) { return json(res, 409, { error: "That number is verified on another account" }); }
+    }
+    json(res, 200, { ok: true });
+  });
+
+  // Router admin passwords are made by each router during setup and known
+  // only to SafeLinks. Viewing one is logged.
+  router.get("/api/admin/routers/:routerId/admin-pass", async (req, res, { params }) => {
+    const a = requireSuperAdmin(req, res); if (!a) return;
+    const r = await db.prepare("SELECT router_id, admin_pass FROM routers WHERE router_id = ?").get(params.routerId);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    console.log(`[security] super admin viewed router password ${r.router_id}`);
+    json(res, 200, { routerId: r.router_id, username: "admin", password: r.admin_pass || null });
+  });
+
+  router.post("/api/admin/routers/:routerId/reconfigure", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT router_id, reseller_id, status, last_check_in FROM routers WHERE router_id = ?").get(params.routerId);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    if (!(Date.now() - Number(r.last_check_in || 0) < 90000)) return json(res, 409, { error: "Router is offline" });
+    const last = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY created_at DESC LIMIT 1").get(r.router_id);
+    let prev = {}; try { prev = JSON.parse(last?.config || "{}"); } catch (_) {}
+    const { adminPass, ...keep } = prev;
+    const now = Date.now();
+    const code = (await import("node:crypto")).randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
+    await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
+      .run(id("pc"), r.reseller_id, code, "pending", now + 30 * 60000, now, JSON.stringify({ ...keep, reset: true }));
+    await db.prepare("DELETE FROM router_commands WHERE router_id = ? AND type = 'reconfigure' AND status = 'pending'").run(r.router_id);
+    await db.prepare("INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id("cmd"), r.router_id, "reconfigure", JSON.stringify({ username: code }), "pending", now);
+    json(res, 200, { ok: true });
+  });
+
   router.get("/api/admin/routers/live", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
     const rows = await db.prepare(`
       SELECT r.router_id, r.reseller_id, r.model, r.firmware, r.last_check_in, r.status,
              m.cpu_load, m.ram_used, m.ram_total, m.uptime_seconds, m.active_user_count, m.updated_at,
@@ -176,10 +271,154 @@ export function registerSuperAdminRoutes(router) {
     json(res, 200, { resellers });
   });
 
+  // Super Admin: per-reseller usage and pay-as-you-go fees, in one view.
+  // A voucher counts as "used" once a customer has it: sold online (those are
+  // made at the moment of sale), redeemed, or a printed card first used.
+  router.get("/api/admin/usage", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const { startOfToday } = await import("../fees.js");
+    const now = Date.now();
+    const m = new Date(); m.setDate(1); m.setHours(0, 0, 0, 0);
+    const month = m.getTime();
+    const today = startOfToday();
+    const USED = "(v.first_used_at IS NOT NULL OR v.redeemed_at IS NOT NULL OR COALESCE(v.starts_on_use,0) = 0)";
+    const [rs, vs, fs, ps] = await Promise.all([
+      db.prepare(
+        `SELECT r.id, r.company_name, r.email, r.status, r.billing_choice, r.service_paused_at, r.subscription_plan,
+                pp.name AS plan_name, pp.billing_type, pp.fee_pct
+         FROM resellers r LEFT JOIN platform_plans pp ON pp.id = r.subscription_plan`
+      ).all(),
+      db.prepare(
+        `SELECT v.reseller_id,
+           COUNT(*) AS made,
+           SUM(CASE WHEN ${USED} THEN 1 ELSE 0 END) AS used,
+           SUM(CASE WHEN ${USED} AND v.status = 'active' AND (v.expires_at IS NULL OR v.expires_at > ?) THEN 1 ELSE 0 END) AS live,
+           SUM(CASE WHEN NOT ${USED} AND v.status IN ('active','unused') THEN 1 ELSE 0 END) AS waiting,
+           SUM(CASE WHEN v.status = 'expired' OR (${USED} AND v.expires_at IS NOT NULL AND v.expires_at <= ?) THEN 1 ELSE 0 END) AS expired,
+           SUM(CASE WHEN ${USED} AND COALESCE(v.first_used_at, v.redeemed_at, v.created_at) >= ? THEN 1 ELSE 0 END) AS used_month
+         FROM vouchers v GROUP BY v.reseller_id`
+      ).all(now, now, month),
+      db.prepare(
+        `SELECT reseller_id,
+           SUM(CASE WHEN status = 'owed' THEN fee_amount ELSE 0 END) AS owed,
+           SUM(CASE WHEN status = 'owed' AND payment_request_id IS NULL AND created_at < ? THEN fee_amount ELSE 0 END) AS overdue,
+           SUM(CASE WHEN status = 'owed' AND payment_request_id IS NOT NULL THEN fee_amount ELSE 0 END) AS awaiting,
+           SUM(CASE WHEN status IN ('collected','paid') AND created_at >= ? THEN fee_amount ELSE 0 END) AS got_month,
+           SUM(CASE WHEN status IN ('collected','paid') THEN fee_amount ELSE 0 END) AS got_all,
+           SUM(CASE WHEN created_at >= ? THEN sale_amount ELSE 0 END) AS fee_sales_month,
+           MIN(CASE WHEN status = 'owed' THEN created_at END) AS owed_since
+         FROM platform_fees GROUP BY reseller_id`
+      ).all(today, month, month),
+      db.prepare(
+        `SELECT reseller_id, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
+         FROM payments WHERE status IN ('paid','completed') AND COALESCE(paid_at, time) >= ? GROUP BY reseller_id`
+      ).all(month),
+    ]);
+    const by = (rows) => Object.fromEntries(rows.map((r) => [r.reseller_id, r]));
+    const V = by(vs), F = by(fs), P = by(ps);
+    const num = (x) => Math.round(Number(x || 0) * 100) / 100;
+    const resellers = rs.map((r) => {
+      const v = V[r.id] || {}, f = F[r.id] || {}, p = P[r.id] || {};
+      const billing = r.billing_type === "both" ? (r.billing_choice || (Number(r.fee_pct) > 0 ? "percent" : "fixed")) : (r.billing_type || "fixed");
+      const overdue = num(f.overdue);
+      return {
+        id: r.id, companyName: r.company_name, email: r.email, status: r.status,
+        planName: r.plan_name || r.subscription_plan || "-",
+        billing: billing || "fixed", billingChosen: r.billing_type !== "both" || !!r.billing_choice,
+        feePct: billing === "percent" ? Number(r.fee_pct) || 0 : 0,
+        vouchers: { made: Number(v.made || 0), used: Number(v.used || 0), live: Number(v.live || 0), waiting: Number(v.waiting || 0), expired: Number(v.expired || 0), usedMonth: Number(v.used_month || 0) },
+        onlineSalesMonth: num(p.total), onlinePaymentsMonth: Number(p.n || 0),
+        fees: { owed: num(f.owed), overdue, awaiting: num(f.awaiting), collectedMonth: num(f.got_month), collectedAll: num(f.got_all), salesMonth: num(f.fee_sales_month), owedSince: f.owed_since ? Number(f.owed_since) : null },
+        locked: overdue > 0,
+        customersCut: !!r.service_paused_at,
+      };
+    }).sort((a, b) => (b.fees.owed - a.fees.owed) || (b.vouchers.used - a.vouchers.used) || a.companyName.localeCompare(b.companyName));
+    json(res, 200, { resellers, monthStart: month });
+  });
+
+  // One reseller's recent fee lines (each sale SafeLinks takes a share of).
+  router.get("/api/admin/usage/:id/fees", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const rows = await db.prepare(
+      "SELECT source, ref, sale_amount, fee_pct, fee_amount, currency, status, created_at, paid_at FROM platform_fees WHERE reseller_id = ? ORDER BY created_at DESC LIMIT 200"
+    ).all(params.id);
+    json(res, 200, { fees: rows });
+  });
+
+  // Super Admin: give a reseller a new temporary password (for when they
+  // are locked out). Shown once to the Super Admin, who passes it on.
+  router.post("/api/admin/resellers/:id/reset-password", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, email, company_name FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    const temp = genCode(10);
+    await db.prepare("UPDATE resellers SET password_hash = ? WHERE id = ?").run(hashPassword(temp), r.id);
+    await db.prepare("UPDATE password_reset_tokens SET used_at = ? WHERE reseller_id = ? AND used_at IS NULL").run(Date.now(), r.id);
+    console.log(`[security] super admin reset the password of reseller ${r.id}`);
+    json(res, 200, { ok: true, email: r.email, password: temp });
+  });
+
+  // Super Admin: delete a reseller and everything that belongs to them
+  // (plans, vouchers, customers, routers, payments...). One transaction:
+  // all or nothing. The client must send the company name to confirm.
+  router.post("/api/admin/resellers/:id/delete", async (req, res, { params, body }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const r = await db.prepare("SELECT id, company_name FROM resellers WHERE id = ?").get(params.id);
+    if (!r) return json(res, 404, { error: "Reseller not found" });
+    if (String(body?.confirm || "").trim() !== String(r.company_name || "").trim()) {
+      return json(res, 400, { error: "Type the WiFi business name exactly to confirm" });
+    }
+    const rid = r.id;
+    try {
+      const counts = await withTransaction(async (q) => {
+        const n = {};
+        const del = async (label, sql, ...p) => { const x = await q(sql, ...p); n[label] = (n[label] || 0) + x.rowCount; };
+        const V = "SELECT id FROM vouchers WHERE reseller_id = ?";
+        const RT = "SELECT router_id FROM routers WHERE reseller_id = ?";
+        await del("sessions", `DELETE FROM sessions WHERE voucher_id IN (${V})`, rid);
+        await del("deliveries", `DELETE FROM delivery_logs WHERE voucher_id IN (${V})`, rid);
+        await del("router commands", `DELETE FROM router_commands WHERE router_id IN (${RT})`, rid);
+        await del("router sessions", `DELETE FROM router_sessions WHERE router_id IN (${RT})`, rid);
+        await del("support", "DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE reseller_id = ?)", rid);
+        await q("DELETE FROM wallet_tx WHERE customer_id IN (SELECT id FROM customers WHERE reseller_id = ?)", rid);
+        await q("DELETE FROM referrals WHERE referrer_reseller_id = ? OR referred_reseller_id = ?", rid, rid);
+        await q("UPDATE resellers SET referred_by = NULL WHERE referred_by = ?", rid);
+        await q("UPDATE product_keys SET used_by_reseller_id = NULL WHERE used_by_reseller_id = ?", rid);
+        await q("DELETE FROM notifications WHERE scope = ?", `reseller:${rid}`);
+        for (const t of ["renew_links", "client_devices", "active_sessions", "controller_sessions", "payments", "vouchers",
+          "customers", "promo_codes", "sales_agents", "pending_activations", "plans", "controllers", "router_metrics",
+          "installations", "pairing_codes", "routers", "license_payment_requests", "platform_fees", "messages",
+          "otp_codes", "verify_codes", "password_reset_tokens", "support_tickets"]) {
+          await del(t, `DELETE FROM ${t} WHERE reseller_id = ?`, rid);
+        }
+        await q("DELETE FROM resellers WHERE id = ?", rid);
+        return n;
+      });
+      console.log(`[security] super admin deleted reseller ${rid} (${r.company_name})`, JSON.stringify(counts));
+      json(res, 200, { ok: true, deleted: counts });
+    } catch (e) {
+      json(res, 500, { error: "Could not delete this reseller; nothing was changed. " + String(e.message || e) });
+    }
+  });
+
   router.put("/api/admin/resellers/:id/status", async (req, res, { params, body }) => {
     if (!requireSuperAdmin(req, res)) return;
     if (!["active", "suspended"].includes(body.status)) return json(res, 400, { error: "status must be active or suspended" });
-    const result = await db.prepare("UPDATE resellers SET status = ? WHERE id = ?").run(body.status, params.id);
+    let result;
+    if (body.status === "active") {
+      // Activating gives a license period (default 30 days) so the account
+      // doesn't immediately lapse; never shortens time they already have.
+      const days = Math.max(1, Math.min(3650, Number(body.days) || 30));
+      const cur = await db.prepare("SELECT subscription_expiry FROM resellers WHERE id = ?").get(params.id);
+      if (!cur) return json(res, 404, { error: "Reseller not found" });
+      const expiry = Math.max(Number(cur.subscription_expiry) || 0, Date.now() + days * 86400000);
+      result = await db.prepare("UPDATE resellers SET status = 'active', subscription_expiry = ?, notified_expiry = NULL WHERE id = ?").run(expiry, params.id);
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), `reseller:${params.id}`, "success", "Your account is active",
+          `You're activated until ${new Date(expiry).toDateString()}. You can now add routers, plans and start selling.`, Date.now(), 0, "license");
+    } else {
+      result = await db.prepare("UPDATE resellers SET status = ? WHERE id = ?").run(body.status, params.id);
+    }
     if (result.changes === 0) return json(res, 404, { error: "Reseller not found" });
     json(res, 200, { ok: true });
   });
@@ -297,9 +536,23 @@ export function registerSuperAdminRoutes(router) {
     const now = Date.now();
     await db.prepare("UPDATE license_payment_requests SET status = ?, decided_at = ? WHERE id = ?").run(body.decision, now, params.id);
 
+    if (body.decision === "confirmed" && reqRow.kind === "fees") {
+      const { settleFees } = await import("../fees.js");
+      await settleFees(reqRow.reseller_id, { requestId: reqRow.id });
+      await db.prepare("UPDATE resellers SET status = 'active' WHERE id = ? AND status = 'suspended'").run(reqRow.reseller_id);
+      await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("pay"), "reseller", reqRow.reseller_id, reqRow.amount, reqRow.method, "completed", now, "Pay-as-you-go fees");
+      await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+        .run(id("n"), `reseller:${reqRow.reseller_id}`, "payment", "Fee payment confirmed", `Your SafeLinks fee payment of ${reqRow.amount} was confirmed. Thank you.`, now, 0, "license");
+      return json(res, 200, { ok: true });
+    }
+    if (body.decision === "rejected" && reqRow.kind === "fees") {
+      await db.prepare("UPDATE platform_fees SET payment_request_id = NULL WHERE payment_request_id = ?").run(reqRow.id);
+    }
     if (body.decision === "confirmed") {
-      await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?")
+      await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'fixed' WHERE id = ?")
         .run(reqRow.plan_id, now + 30 * 86400000, reqRow.reseller_id);
+      (await import("../fees.js")).syncSubaccountSplit(reqRow.reseller_id).catch(() => {});
       await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
         .run(id("pay"), "reseller", reqRow.reseller_id, reqRow.amount, reqRow.method, "completed", now, "License renewal");
       return json(res, 200, { ok: true, subscriptionExpiry: now + 30 * 86400000 });
@@ -507,6 +760,11 @@ export function registerSuperAdminRoutes(router) {
   router.put("/api/admin/settings", async (req, res, { body }) => {
     if (!requireSuperAdmin(req, res)) return;
     const { contactEmail, contactWhatsapp, bankName, bankAccountName, bankAccountNumber, ussdCode, platformCurrency, dashboardLanguage, referralBonusAmount } = body;
+    if (body.resellerTrialDays !== undefined) {
+      const d = Number(body.resellerTrialDays);
+      if (!Number.isInteger(d) || d < 0 || d > 90) return json(res, 400, { error: "Free trial days must be a whole number from 0 to 90" });
+      await db.prepare("UPDATE integration_settings SET reseller_trial_days = ? WHERE id = 'singleton'").run(d);
+    }
     if (platformCurrency !== undefined && !CURRENCIES.has(platformCurrency)) {
       return json(res, 400, { error: `platformCurrency must be one of: ${[...CURRENCIES].join(", ")}` });
     }

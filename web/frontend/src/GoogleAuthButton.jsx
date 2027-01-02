@@ -7,11 +7,7 @@ import { api, setSession } from "./api.js";
 export default function GoogleAuthButton({ onSuccess, onError }) {
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
   if (!clientId) {
-    return (
-      <div style={{ fontSize: 11.5, color: "#999", textAlign: "center", padding: 8 }}>
-        Google sign-in unavailable (no client ID configured)
-      </div>
-    );
+    return null; // Google sign-in not set up: show nothing rather than an error
   }
 
   return (

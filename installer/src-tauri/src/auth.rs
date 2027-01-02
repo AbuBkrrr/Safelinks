@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 const KEYRING_SERVICE: &str = "safelinks-installer";
 const EMAIL_MARKER: &str = "__last_email__";
 const TOKEN_MARKER: &str = "__token__";
-const BACKEND: &str = "https://safelinks.name.ng";
+const BACKEND: &str = "https://safelinks.com.ng";
 
 #[derive(Serialize, Deserialize)]
 pub struct StoredSession {
@@ -121,7 +121,7 @@ pub async fn login_and_store(email: String, password: String) -> Result<LoginRes
     let res = backend_login(&email, &password).await?;
     if res.role != "reseller" {
         return Err(format!(
-            "This is a {} account. The installer is for reseller accounts only. Sign in at https://www.safelinks.name.ng instead.",
+            "This is a {} account. The installer is for reseller accounts only. Sign in at https://safelinks.com.ng instead.",
             res.role
         ));
     }
@@ -192,7 +192,7 @@ pub fn open_url_external(url: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_dashboard(app: tauri::AppHandle, token: Option<String>) -> Result<(), String> {
-    let mut url = String::from("https://www.safelinks.name.ng/agent-login?source=installer");
+    let mut url = String::from("https://safelinks.com.ng/agent-login?source=installer");
     if let Some(t) = token.as_deref() {
         if !t.is_empty() {
             url.push_str("&token=");
@@ -226,17 +226,17 @@ pub async fn open_google_signin() -> Result<(), String> {
     // Google returns to /agent-login-callback where the web app exchanges the
     // authorization code for our JWT and redirects to:
     //   safelinks-installer://auth?token=<JWT>&role=reseller&email=<email>&companyName=<name>
-    open_url_external("https://www.safelinks.name.ng/agent-login-auto?source=installer")
+    open_url_external("https://safelinks.com.ng/agent-login-auto?source=installer")
 }
 
 #[tauri::command]
 pub async fn open_forgot_password() -> Result<(), String> {
-    open_url_external("https://www.safelinks.name.ng/forgot-password")
+    open_url_external("https://safelinks.com.ng/forgot-password")
 }
 
 #[tauri::command]
 pub async fn open_signup() -> Result<(), String> {
-    open_url_external("https://www.safelinks.name.ng/signup?source=installer")
+    open_url_external("https://safelinks.com.ng/signup?source=installer")
 }
 
 // ───────────── pending auth cache ─────────────

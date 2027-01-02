@@ -1,6 +1,6 @@
 import { fileUrl } from "./ui.jsx";
 import React, { useMemo, useState, useEffect } from "react";
-import { Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus } from "lucide-react";
+import { Trash2, Shield, Building2, Users, DollarSign, Router, Bell, BarChart3, Package, Activity, Server, LifeBuoy, AlertCircle, MessageSquare, Mail, Gauge, Cpu, CreditCard, Settings as SettingsIcon, Save, CheckCircle2, ChevronRight, Gift, KeyRound, Download, Ban, Copy, Plus, Megaphone } from "lucide-react";
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
@@ -8,10 +8,46 @@ import {
   T, Shell, Panel, StatCard, Badge, Btn, Field, inputStyle, EmptyRow, Loading,
   statusColor, timeAgo, formatMoney, CURRENCIES, AttachmentPicker,
 } from "./ui.jsx";
-import { api, fileToBase64 } from "./api.js";
+import { api, fileToBase64, http } from "./api.js";
+import TwoFactorPanel from "./TwoFactorPanel.jsx";
+import MarketingTab from "./MarketingTab.jsx";
+import UsageFeesTab from "./UsageFeesTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
+import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
 import { LANGUAGES } from "./i18n.js";
 import { dt } from "./dashboardI18n.js";
+
+function VerificationWarning() {
+  const v = useResource(() => http.get("/api/admin/verification-status"), []);
+  if (!v.data || (v.data.whatsapp && v.data.email)) return null;
+  return (
+    <div style={{ background: "#fff7ed", border: "1px solid #fdba74", borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13 }}>
+      <b>Reseller verification is partly off.</b>{" "}
+      {!v.data.whatsapp && <>WhatsApp codes need WhatsApp keys (WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID, or TERMII_API_KEY) in the hosting settings. </>}
+      {!v.data.email && <>Email codes need email settings (SMTP_HOST...). </>}
+      Until then resellers are not asked for that step.
+    </div>
+  );
+}
+
+// Only Super Admin can see a router's admin login or reset it remotely.
+function RouterOwnerTools({ routerId, online }) {
+  const [pass, setPass] = useState(null);
+  const [msg, setMsg] = useState("");
+  const btn = { fontSize: 11, padding: "3px 8px", borderRadius: 6, border: "1px solid " + T.border, background: "#fff", cursor: "pointer", marginRight: 4 };
+  return (
+    <span>
+      {pass != null
+        ? <code style={{ fontSize: 11 }}>admin / {pass || "(not reported yet)"}</code>
+        : <button style={btn} onClick={async () => { try { const r = await http.get(`/api/admin/routers/${encodeURIComponent(routerId)}/admin-pass`); setPass(r.password || ""); } catch (e) { setMsg(e.message); } }}>Router password</button>}
+      {online && <button style={btn} onClick={async () => {
+        if (!window.confirm("Wipe this router and set it up again? Customers reconnect automatically after 2-3 minutes.")) return;
+        try { await http.post(`/api/admin/routers/${encodeURIComponent(routerId)}/reconfigure`, {}); setMsg("Reset queued"); } catch (e) { setMsg(e.message); }
+      }}>Reset & lock</button>}
+      {msg && <span style={{ fontSize: 11, color: T.sub }}>{msg}</span>}
+    </span>
+  );
+}
 
 function LiveRouters({ url }) {
   const [rows, setRows] = useState(null);
@@ -68,6 +104,7 @@ function LiveRouters({ url }) {
                 <th>RAM</th>
                 <th>Uptime</th>
                 <th>Users</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -88,6 +125,7 @@ function LiveRouters({ url }) {
                   <td>{fmtRam(r.ramUsed, r.ramTotal)}</td>
                   <td>{fmtUptime(r.uptimeSeconds)}</td>
                   <td>{r.activeUsers || 0}</td>
+                  <td style={{ whiteSpace: "nowrap" }}><RouterOwnerTools routerId={r.routerId} online={r.online} /></td>
                 </tr>
               ))}
             </tbody>
@@ -110,7 +148,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const monitoring = useResource(() => api.admin.monitoring(), []);
   const licensePayments = useResource(() => api.admin.licensePayments(), [], (r) => r.licensePayments);
   const support = useResource(() => api.admin.support(), [], (r) => r.tickets);
-  const notifications = useResource(() => api.admin.notifications(), [], (r) => r.notifications);
+  const notifications = usePollingResource(() => api.admin.notifications(), [], (r) => r.notifications, 15000);
   const settingsRes = useResource(() => api.admin.settings(), []);
   const referrals = useResource(() => api.admin.referrals(), []);
   const keySummary = useResource(() => api.admin.productKeySummary(), [], (r) => r.batches);
@@ -120,11 +158,13 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const openTickets = (support.data || []).filter((t) => t.status === "open").length;
   const unreadNotifs = (notifications.data || []).filter((n) => !n.read).length;
   const pendingLicensePayments = (licensePayments.data || []).filter((p) => p.status === "pending").length;
+  const revenue = useResource(() => http.get("/api/admin/revenue"), [tab]);
   const pendingReferralBonuses = (referrals.data?.referrals || []).filter((r) => r.status === "signed_up").length;
 
   const tabs = [
     { key: "overview", label: dt(dashboardLang, "tabOverview"), icon: BarChart3 },
     { key: "resellers", label: dt(dashboardLang, "tabResellers"), icon: Building2 },
+    { key: "usage", label: "Usage & fees", icon: DollarSign },
     { key: "plans", label: dt(dashboardLang, "tabPlans"), icon: Package },
     { key: "installs", label: dt(dashboardLang, "tabInstalls"), icon: Router },
     { key: "sessions", label: dt(dashboardLang, "tabSessions"), icon: Activity },
@@ -134,6 +174,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     { key: "productKeys", label: dt(dashboardLang, "tabProductKeys"), icon: KeyRound },
     { key: "support", label: dt(dashboardLang, "tabSupport"), icon: LifeBuoy },
     { key: "notifications", label: dt(dashboardLang, "tabNotifications"), icon: Bell },
+    { key: "marketing", label: "Marketing", icon: Megaphone },
     { key: "settings", label: dt(dashboardLang, "tabSettings"), icon: SettingsIcon },
   ];
 
@@ -142,9 +183,34 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const vouchersByReseller = (resellers.data || []).map((r) => ({ name: r.companyName.split(" ")[0], vouchers: r.voucherCount || 0 }));
 
   async function setResellerStatus(id, status) {
+    let days;
+    if (status === "active") {
+      const ans = window.prompt("Activate for how many days? (free, without payment)", "30");
+      if (ans === null) return;
+      days = parseInt(ans, 10);
+      if (!(days > 0)) { notify("Enter a number of days, e.g. 30"); return; }
+    }
     try {
-      await api.admin.setResellerStatus(id, status);
-      notify(`Reseller ${status === "active" ? "activated" : "suspended"}.`);
+      await api.admin.setResellerStatus(id, status, days);
+      notify(status === "active" ? `Reseller activated for ${days} days.` : "Reseller suspended.");
+      resellers.refetch();
+    } catch (err) { notify(err.message); }
+  }
+
+  async function resetResellerPassword(r) {
+    if (!window.confirm(`Give ${r.companyName} a new temporary password?\n\nTheir current password stops working at once.`)) return;
+    try {
+      const x = await api.admin.resetResellerPassword(r.id);
+      window.prompt(`New password for ${r.companyName} (${x.email}). Copy it and send it to them; it is shown only once. They can change it after logging in.`, x.password);
+    } catch (err) { notify(err.message); }
+  }
+  async function deleteReseller(r) {
+    const typed = window.prompt(`DELETE ${r.companyName}?\n\nThis permanently removes the account and everything in it: plans, ${r.voucherCount} vouchers, customers, routers, payments and messages. Their routers stop selling. This cannot be undone.\n\nType the WiFi business name to confirm:`);
+    if (typed === null) return;
+    if (typed.trim() !== String(r.companyName || "").trim()) { notify("The name didn't match. Nothing was deleted."); return; }
+    try {
+      await api.admin.deleteReseller(r.id, typed.trim());
+      notify(`${r.companyName} deleted.`);
       resellers.refetch();
     } catch (err) { notify(err.message); }
   }
@@ -178,6 +244,11 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       maxVouchers: p.maxVouchers ?? p.max_vouchers ?? 200,
       bandwidthCapMbps: p.bandwidthCapMbps ?? p.bandwidth_cap_mbps ?? 50,
       features: { ...(p.features || {}) },
+      billingType: p.billing_type || "fixed",
+      feePct: p.fee_pct ?? 5,
+      minFeeVoucher: p.min_fee_voucher ?? 2,
+      minFeeDay: p.min_fee_day ?? 5,
+      description: p.description || "",
       prices: [],
       availableCurrencies: [],
       activeCurrency: null,
@@ -241,7 +312,15 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       maxVouchers: Number(p.maxVouchers) || 200,
       bandwidthCapMbps: Number(p.bandwidthCapMbps) || 50,
       features: p.features || {},
+      billingType: p.billingType || "fixed",
+      feePct: Number(p.feePct) || 0,
+      minFeeVoucher: Math.max(0, Number(p.minFeeVoucher) || 0),
+      minFeeDay: Math.max(0, Number(p.minFeeDay) || 0),
     };
+    if (tierFields.billingType !== "fixed" && !(tierFields.feePct > 0 && tierFields.feePct <= 50)) {
+      notify("Enter SafeLinks' share as a percentage between 0.5 and 50.");
+      return;
+    }
     if (p.isNew) {
       await api.admin.createPlatformPlan({ ...tierFields, id: p.id });
     } else if (api.admin.updatePlatformPlanById) {
@@ -251,7 +330,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
     }
 
     // Save the active currency price (only if the user changed it)
-    if (p.activeCurrency && p.currencyPrice !== undefined && p.currencyPrice !== "") {
+    if (tierFields.billingType !== "percent" && p.activeCurrency && p.currencyPrice !== undefined && p.currencyPrice !== "") {
       const enabledVal = p.currencyEnabled !== undefined
         ? p.currencyEnabled
         : (p.prices?.find((x) => x.currency === p.activeCurrency)?.enabled ?? true);
@@ -372,14 +451,41 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       badges={{ support: openTickets, notifications: unreadNotifs, license: pendingLicensePayments, referrals: pendingReferralBonuses }}
       notifications={notifications.data} dashboardLang={dashboardLang}>
 
+      <VerificationWarning />
+      <SpokenAlerts notifications={notifications.data} />
       {tab === "overview" && (
         <>
           <div style={{ display: "flex", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
+            <StatCard icon={CreditCard} label="SafeLinks revenue (this month)" value={formatMoney(revenue.data?.month || 0, platformCurrency)} sub={`${formatMoney(revenue.data?.allTime || 0, platformCurrency)} all time`} tone={T.success} />
             <StatCard icon={Building2} label="Active resellers" value={activeResellers} sub={`${(resellers.data || []).length} total`} tone={T.secondary} />
             <StatCard icon={Users} label="Total vouchers issued" value={totalVouchers} sub="across all resellers" tone={T.primary} />
             <StatCard icon={LifeBuoy} label="Open support tickets" value={openTickets} sub="awaiting your reply" tone={T.warning} />
             <StatCard icon={CreditCard} label="License payments" value={pendingLicensePayments} sub="awaiting confirmation" tone={pendingLicensePayments ? T.warning : T.success} />
           </div>
+          <Panel title="Payments to SafeLinks" style={{ marginBottom: 18 }}>
+            {!(revenue.data?.recent || []).length ? (
+              <div style={{ fontSize: 13, color: T.sub }}>No licence or fee payments yet.</div>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead><tr style={{ color: T.sub, textAlign: "left", fontSize: 11.5 }}>
+                    <th style={{ padding: "6px 8px" }}>Date</th><th style={{ padding: "6px 8px" }}>Reseller</th><th style={{ padding: "6px 8px" }}>For</th><th style={{ padding: "6px 8px" }}>How</th><th style={{ padding: "6px 8px", textAlign: "right" }}>Amount</th>
+                  </tr></thead>
+                  <tbody>
+                    {revenue.data.recent.slice(0, 8).map((r) => (
+                      <tr key={r.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                        <td style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{new Date(Number(r.at)).toLocaleString()}</td>
+                        <td style={{ padding: "7px 8px" }}>{r.company_name || r.reseller_id}</td>
+                        <td style={{ padding: "7px 8px" }}>{r.kind}</td>
+                        <td style={{ padding: "7px 8px", color: T.sub }}>{String(r.method || "").replace("online:paystack", "Paystack (online)")}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 600 }}>{formatMoney(r.amount, r.currency || platformCurrency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
           {resellers.loading ? <Loading /> : (
             <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
               <Panel title="Vouchers by reseller" style={{ flex: 1, minWidth: 340 }}>
@@ -414,7 +520,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", color: T.sub, fontSize: 11.5, textTransform: "uppercase", letterSpacing: 0.4 }}>
-                  <th style={{ padding: "6px 8px" }}>Company</th><th>License key</th><th>Plan</th><th>Vouchers</th><th>Status</th><th>Expiry</th><th></th>
+                  <th style={{ padding: "6px 8px" }}>WiFi business</th><th>License key</th><th>Plan</th><th>Vouchers</th><th>Status</th><th>Expiry</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -434,11 +540,12 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                         {new Date(r.subscriptionExpiry).toLocaleDateString()}
                       </td>
                       <td>
-                        {r.status === "active" ? (
-                          <Btn size="sm" variant="soft" tone={T.danger} onClick={() => setResellerStatus(r.id, "suspended")}>Suspend</Btn>
-                        ) : (
-                          <Btn size="sm" variant="soft" tone={T.success} onClick={() => setResellerStatus(r.id, "active")}>Activate</Btn>
-                        )}
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {r.status !== "active" && <Btn size="sm" variant="soft" tone={T.success} onClick={() => setResellerStatus(r.id, "active")}>Activate</Btn>}
+                          {r.status !== "suspended" && <Btn size="sm" variant="soft" tone={T.danger} onClick={() => setResellerStatus(r.id, "suspended")}>Suspend</Btn>}
+                          <Btn size="sm" variant="outline" onClick={() => resetResellerPassword(r)}>Reset password</Btn>
+                          <Btn size="sm" variant="ghost" tone={T.danger} onClick={() => deleteReseller(r)}><Trash2 size={12} /> Delete</Btn>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -502,8 +609,62 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                             <input style={inputStyle} value={planEdits.name}
                               onChange={(e) => setPlanEdits({ ...planEdits, name: e.target.value })} />
                           </Field>
+                          <Field label="Short description (resellers see this)">
+                            <input style={inputStyle} value={planEdits.description || ""}
+                              onChange={(e) => setPlanEdits({ ...planEdits, description: e.target.value })} />
+                          </Field>
 
-                          {planEdits.pricesLoading ? (
+                          <div style={{ fontSize: 12, fontWeight: 600, color: T.sub, marginTop: 4 }}>How resellers can pay (tick one or both)</div>
+                          {(() => {
+                            const bt = planEdits.billingType || "fixed";
+                            const on = { fixed: bt !== "percent", percent: bt !== "fixed" };
+                            const toggle = (k) => {
+                              const next = { ...on, [k]: !on[k] };
+                              if (!next.fixed && !next.percent) return notify("A plan needs at least one way to pay.");
+                              setPlanEdits({ ...planEdits, billingType: next.fixed && next.percent ? "both" : next.fixed ? "fixed" : "percent" });
+                            };
+                            return (
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                {[["fixed", "Fixed monthly fee"], ["percent", "% of each sale (pay as you go)"]].map(([k, label]) => (
+                                  <label key={k} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 20, fontSize: 12.5, cursor: "pointer",
+                                    border: on[k] ? `2px solid ${T.primary}` : `1px solid ${T.border}`, background: on[k] ? `${T.primary}18` : "#fff", fontWeight: on[k] ? 600 : 400 }}>
+                                    <input type="checkbox" checked={on[k]} onChange={() => toggle(k)} style={{ accentColor: T.primary, margin: 0 }} />
+                                    {label}
+                                  </label>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                          {planEdits.billingType === "both" && (
+                            <div style={{ fontSize: 11.5, color: T.sub, lineHeight: 1.5 }}>Each reseller on this plan picks one: the monthly fee, or the % of each sale.</div>
+                          )}
+                          {planEdits.billingType !== "fixed" && (
+                            <div style={{ padding: 10, background: "#f8fafc", borderRadius: 8 }}>
+                              <Field label="SafeLinks' share of each sale (%)">
+                                <input style={inputStyle} type="number" min="0.5" max="50" step="0.5" value={planEdits.feePct}
+                                  onChange={(e) => setPlanEdits({ ...planEdits, feePct: e.target.value })} />
+                              </Field>
+                              <div style={{ fontSize: 11.5, color: T.sub, marginTop: 6, lineHeight: 1.5 }}>
+                                {planEdits.billingType === "both" ? "For resellers who choose this option: no monthly fee." : "No monthly fee."} Example: a ₦100 sale gives SafeLinks ₦{(100 * (Number(planEdits.feePct) || 0) / 100).toLocaleString()}.
+                                Online payments are split automatically by Paystack; cash sales (printed vouchers, scratch cards) are billed to the reseller.
+                              </div>
+                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+                                <Field label="Minimum fee per cash voucher (₦)">
+                                  <input style={inputStyle} type="number" min="0" step="1" value={planEdits.minFeeVoucher}
+                                    onChange={(e) => setPlanEdits({ ...planEdits, minFeeVoucher: e.target.value })} />
+                                </Field>
+                                <Field label="Minimum fee per day of access (₦)">
+                                  <input style={inputStyle} type="number" min="0" step="1" value={planEdits.minFeeDay}
+                                    onChange={(e) => setPlanEdits({ ...planEdits, minFeeDay: e.target.value })} />
+                                </Field>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: T.sub, marginTop: 4, lineHeight: 1.5 }}>
+                                Cash prices are set by the reseller, so these stop a reseller listing a plan at ₦1 and charging more in cash.
+                              </div>
+                            </div>
+                          )}
+
+                          {planEdits.billingType === "percent" ? null : planEdits.pricesLoading ? (
                             <div style={{ fontSize: 12, color: T.sub }}>Loading prices…</div>
                           ) : planEdits.pricesError ? (
                             <div style={{ fontSize: 12, color: T.danger }}>{planEdits.pricesError}</div>
@@ -639,11 +800,18 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                           <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
                           <div style={{ fontSize: 12, color: T.sub, marginBottom: 8 }}>{p.description}</div>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            {p.billing_type === "percent" ? (
+                              <div style={{ fontSize: 20, fontWeight: 700, color: T.secondary }}>
+                                {Number(p.fee_pct)}%<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}> of each sale · no monthly fee</span>
+                              </div>
+                            ) : (
                             <div style={{ fontSize: 20, fontWeight: 700, color: T.secondary }}>
                               {displayPrice == null ? <span style={{ fontSize: 13, color: T.danger }}>No price set — click Edit plan</span> : formatMoney(displayPrice, displayCur)}
                               <span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span>
                               {isFallback && <span style={{ fontSize: 10, color: T.sub, marginLeft: 6 }}>(fallback to {displayCur})</span>}
+                              {p.billing_type === "both" && <div style={{ fontSize: 12, color: T.sub, fontWeight: 600 }}>or {Number(p.fee_pct)}% of each sale, no monthly fee</div>}
                             </div>
+                            )}
                             <Btn size="sm" variant="outline" onClick={() => openPlanEditor(p)}>Edit plan</Btn>
                           </div>
                           <div style={{ fontSize: 11.5, color: T.sub, marginTop: 8 }}>
@@ -766,7 +934,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
               <div key={p.id} style={{ padding: "13px 4px", borderBottom: `1px solid ${T.border}` }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.company_name} <span style={{ fontWeight: 400, color: T.sub }}>— {p.plan_name}</span></div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.company_name} <span style={{ fontWeight: 400, color: T.sub }}>— {p.kind === "fees" ? "pay-as-you-go fees" : p.plan_name}</span></div>
                     <div style={{ fontSize: 12, color: T.sub, marginTop: 2 }}>
                       {formatMoney(p.amount, platformCurrency)} via {p.method} · ref: <span style={{ fontFamily: "monospace" }}>{p.reference}</span> · {timeAgo(p.time)}
                       {p.receipt_url && (
@@ -984,7 +1152,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       )}
 
       {tab === "notifications" && (
-        <Panel title="Notification center" action={<Btn size="sm" variant="ghost" onClick={markAllRead}>{dt(dashboardLang, "markAllRead")}</Btn>}>
+        <Panel title="Notification center" action={<span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}><SoundToggle /><Btn size="sm" variant="ghost" onClick={markAllRead}>{dt(dashboardLang, "markAllRead")}</Btn></span>}>
           {notifications.loading ? <Loading /> : (notifications.data || []).length === 0 ? <EmptyRow text="You're all caught up." /> : (
             notifications.data.slice().sort((a, b) => b.time - a.time).map((n) => (
               <div key={n.id} onClick={() => onNotificationClick(n)}
@@ -1008,6 +1176,9 @@ export default function SuperAdminApp({ session, onExit, notify }) {
         </Panel>
       )}
 
+      {tab === "marketing" && <MarketingTab />}
+      {tab === "usage" && <UsageFeesTab />}
+
       {tab === "settings" && (
         <Panel title="Contact & bank settings">
           <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 16, maxWidth: 520 }}>
@@ -1017,7 +1188,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, maxWidth: 640 }}>
               <Field label="Contact email">
                 <input style={inputStyle} value={settings.contactEmail ?? settings.contact_email ?? ""}
-                  onChange={(e) => setSettingsForm({ ...settings, contactEmail: e.target.value })} placeholder="support@yourplatform.com" />
+                  onChange={(e) => setSettingsForm({ ...settings, contactEmail: e.target.value })} placeholder="contact@safelinks.com.ng" />
               </Field>
               <Field label="Contact WhatsApp number">
                 <input style={inputStyle} value={settings.contactWhatsapp ?? settings.contact_whatsapp ?? ""}
@@ -1056,6 +1227,11 @@ export default function SuperAdminApp({ session, onExit, notify }) {
                   value={settings.referralBonusAmount ?? settings.referral_bonus_amount ?? 10}
                   onChange={(e) => setSettingsForm({ ...settings, referralBonusAmount: Number(e.target.value) })} />
               </Field>
+              <Field label="Free trial for new resellers (days)" hint="0 = no free trial: new resellers stay locked until they pay for a license, redeem a product key, or you press Activate. Set e.g. 7 to let them try first.">
+                <input style={inputStyle} type="number" min="0" max="90" step="1"
+                  value={settings.resellerTrialDays ?? settings.reseller_trial_days ?? 0}
+                  onChange={(e) => setSettingsForm({ ...settings, resellerTrialDays: Number(e.target.value) })} />
+              </Field>
               <div style={{ gridColumn: "1 / -1" }}>
                 <Btn onClick={saveSettings}><Save size={14} /> {dt(dashboardLang, "saveSettings")}</Btn>
               </div>
@@ -1063,6 +1239,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
           )}
         </Panel>
       )}
+      {tab === "settings" && <div style={{ marginTop: 16 }}><TwoFactorPanel notify={notify} /></div>}
     </Shell>
   );
 }

@@ -1,0 +1,4 @@
+out/
+node_modules/
+reel-*/audio/stems/
+reel-*/assets/shots/*_full.png

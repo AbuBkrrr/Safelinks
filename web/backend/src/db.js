@@ -30,7 +30,19 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-export const pool = new Pool({ connectionString: DATABASE_URL });
+// Hosted databases (Supabase, Neon, ...) need an encrypted connection:
+// set DATABASE_SSL=require. Their certificates aren't in Node's default
+// list, so the certificate chain isn't checked; the link is still encrypted.
+const sslWanted = /^(1|true|require|no-verify)$/i.test(process.env.DATABASE_SSL || "");
+const dbUrl = sslWanted ? DATABASE_URL.replace(/([?&])sslmode=[^&]*&?/, "$1").replace(/[?&]$/, "") : DATABASE_URL;
+export const pool = new Pool({
+  connectionString: dbUrl,
+  ssl: sslWanted ? { rejectUnauthorized: false } : undefined,
+  max: Number(process.env.DATABASE_POOL_MAX) || 10,
+  connectionTimeoutMillis: 15000,
+  keepAlive: true,
+});
+pool.on("error", (err) => console.error("Database connection error:", err.message));
 
 function toPgSql(sql) {
   let i = 0;
@@ -47,28 +59,76 @@ function normalizeParams(params) {
   return params.map((p) => (p === undefined ? null : p));
 }
 
+// The database can be far from the web server (each trip ~100-300 ms), and
+// platform settings, plans and plan prices are read on almost every page
+// but change rarely. Reads that touch only those tables are remembered for
+// 20 s; any write to them clears the memory at once.
+const CONFIG_TABLES = new Set(["integration_settings", "platform_plans", "plan_prices"]);
+const CONFIG_TTL_MS = 20000;
+const configCache = new Map();
+function configOnlyRead(sql) {
+  if (!/^\s*SELECT\b/i.test(sql)) return false;
+  const tables = [...sql.matchAll(/\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)/gi)].map((m) => m[1].toLowerCase());
+  return tables.length > 0 && tables.every((t) => CONFIG_TABLES.has(t));
+}
+const touchesConfig = (sql) => /\b(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM|ALTER\s+TABLE|TRUNCATE)\s+(?:integration_settings|platform_plans|plan_prices)\b/i.test(sql);
+export function clearConfigCache() { configCache.clear(); }
+
+async function query(pgSql, params, cacheable) {
+  if (cacheable) {
+    const key = pgSql + "\u0000" + JSON.stringify(params);
+    const hit = configCache.get(key);
+    if (hit && hit.until > Date.now()) return structuredClone(hit.rows);
+    const res = await pool.query(pgSql, params);
+    configCache.set(key, { until: Date.now() + CONFIG_TTL_MS, rows: res.rows });
+    return structuredClone(res.rows);
+  }
+  if (touchesConfig(pgSql)) configCache.clear();
+  const res = await pool.query(pgSql, params);
+  if (touchesConfig(pgSql)) configCache.clear();
+  return res;
+}
+
 export const db = {
   prepare(sql) {
     const pgSql = toPgSql(sql);
+    const cacheable = configOnlyRead(sql);
     return {
       async get(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
-        return res.rows[0];
+        const rows = cacheable ? await query(pgSql, normalizeParams(params), true) : (await query(pgSql, normalizeParams(params))).rows;
+        return rows[0];
       },
       async all(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
-        return res.rows;
+        return cacheable ? await query(pgSql, normalizeParams(params), true) : (await query(pgSql, normalizeParams(params))).rows;
       },
       async run(...params) {
-        const res = await pool.query(pgSql, normalizeParams(params));
+        const res = await query(pgSql, normalizeParams(params));
         return { changes: res.rowCount };
       },
     };
   },
   async exec(sql) {
-    await pool.query(sql);
+    await query(sql, []);
   },
 };
+
+/** Runs fn(q) inside one database transaction; q(sql, ...params) uses "?"
+ *  like db.prepare. Rolls everything back if fn throws. */
+export async function withTransaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const q = async (sql, ...params) => (await client.query(toPgSql(sql), normalizeParams(params)));
+    const out = await fn(q);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
 
 const id = (prefix) => `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
 const genCode = (len = 8) => {
@@ -226,6 +286,34 @@ export async function migrate() {
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS max_vouchers INTEGER DEFAULT 200;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS bandwidth_cap_mbps INTEGER DEFAULT 50;
     ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS features JSONB DEFAULT '{}'::jsonb;
+    -- Super Admin edits max_devices; the router setup reads
+    -- max_devices_per_client. Keep them the same.
+    UPDATE platform_plans SET max_devices_per_client = max_devices WHERE max_devices IS NOT NULL AND max_devices_per_client IS DISTINCT FROM max_devices;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS billing_type TEXT DEFAULT 'fixed';
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS subaccount_pct REAL;
+    -- On a plan that offers both ways to pay, which one the reseller picked.
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS billing_choice TEXT;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS service_paused_at BIGINT;
+    -- Flat fee paid each time a reseller generates a batch of vouchers.
+    CREATE TABLE IF NOT EXISTS voucher_gen_fees (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, reference TEXT UNIQUE NOT NULL,
+      amount REAL NOT NULL, plan_id TEXT NOT NULL, count INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', created_at BIGINT NOT NULL, paid_at BIGINT, used_at BIGINT
+    );
+    ALTER TABLE voucher_gen_fees ADD COLUMN IF NOT EXISTS voucher_ids TEXT;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS printed_held_at BIGINT;
+    ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS sale_price REAL;
+    ALTER TABLE routers ADD COLUMN IF NOT EXISTS admin_pass TEXT;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS min_fee_voucher REAL DEFAULT 2;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS min_fee_day REAL DEFAULT 5;
+    ALTER TABLE platform_plans ADD COLUMN IF NOT EXISTS fee_pct REAL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS platform_fees (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, source TEXT NOT NULL, ref TEXT,
+      sale_amount REAL NOT NULL, fee_pct REAL NOT NULL, fee_amount REAL NOT NULL, currency TEXT DEFAULT 'NGN',
+      status TEXT NOT NULL, created_at BIGINT NOT NULL, paid_at BIGINT, payment_request_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS platform_fees_reseller ON platform_fees (reseller_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS platform_fees_ref ON platform_fees (reseller_id, source, ref);
     -- End-user plan duration — allow hours/minutes, not just days.
     ALTER TABLE plans ADD COLUMN IF NOT EXISTS duration_unit TEXT DEFAULT 'day';
     ALTER TABLE plans ADD COLUMN IF NOT EXISTS duration_value INTEGER;
@@ -309,6 +397,7 @@ export async function migrate() {
       FOREIGN KEY (reseller_id) REFERENCES resellers(id),
       FOREIGN KEY (plan_id) REFERENCES platform_plans(id)
     );
+    ALTER TABLE license_payment_requests ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'license';
 
     -- Short-lived pairing codes for the self-registering router agent
     -- (see router-scripts/). A reseller generates one from the
@@ -456,6 +545,25 @@ export async function migrate() {
   // keeps working unchanged.
   await db.exec(`ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS attachment_url TEXT;`);
   await db.exec(`ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS attachment_url TEXT;`);
+  // Reseller identity checks: a verified WhatsApp number and email, each
+  // usable by one account only (stops opening a new account to dodge fees).
+  await db.exec(`
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN DEFAULT FALSE;
+    ALTER TABLE resellers ADD COLUMN IF NOT EXISTS verified_phone TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_resellers_verified_phone ON resellers(verified_phone) WHERE verified_phone IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS verify_codes (
+      id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, channel TEXT NOT NULL, target TEXT NOT NULL,
+      code_hash TEXT NOT NULL, attempts INTEGER DEFAULT 0, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_verify_codes_reseller ON verify_codes(reseller_id, channel);
+  `);
+  // Supabase publishes tables over its own web API: keep every table behind
+  // row-level security (the app's own connection owns the tables and is not
+  // affected), including tables added by future updates.
+  await db.exec(`DO $$ DECLARE t record; BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity LOOP
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+    END LOOP; END $$;`);
 }
 
 // What every installation needs, demo data or not: the license plans
@@ -650,6 +758,9 @@ ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS source TEXT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS reminded_at BIGINT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS redeemed_at BIGINT;
 ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS router_id TEXT;
+-- Printed / bulk vouchers: the plan's clock starts at first login, not when printed.
+ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS starts_on_use INTEGER DEFAULT 0;
+ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS first_used_at BIGINT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS customer_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS promo_code TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS discount REAL;
@@ -657,6 +768,11 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS purpose_kind TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS extend_voucher_id TEXT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS referral_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS notify_phone TEXT;
+ALTER TABLE integration_settings ADD COLUMN IF NOT EXISTS reseller_trial_days INTEGER DEFAULT 7;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_secret TEXT;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_enabled INTEGER DEFAULT 0;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_recovery TEXT;
+ALTER TABLE super_admins ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_bank_code TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_number TEXT;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS payout_account_name TEXT;
@@ -670,6 +786,18 @@ ALTER TABLE resellers ADD COLUMN IF NOT EXISTS happy_hour_pct REAL DEFAULT 0;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS daily_summary INTEGER DEFAULT 1;
 ALTER TABLE resellers ADD COLUMN IF NOT EXISTS last_summary_day TEXT;
 ALTER TABLE routers ADD COLUMN IF NOT EXISTS alerted_offline_at BIGINT;
+ALTER TABLE routers ADD COLUMN IF NOT EXISTS platform TEXT DEFAULT 'mikrotik';
+CREATE TABLE IF NOT EXISTS controllers (
+  id TEXT PRIMARY KEY, reseller_id TEXT NOT NULL, router_id TEXT NOT NULL, brand TEXT NOT NULL,
+  base_url TEXT NOT NULL, site TEXT, username TEXT, secret TEXT, omadac_id TEXT,
+  time_unit TEXT DEFAULT 'us', aps TEXT DEFAULT '', last_error TEXT, last_ping_at BIGINT, created_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_controllers_reseller ON controllers(reseller_id);
+CREATE TABLE IF NOT EXISTS controller_sessions (
+  id TEXT PRIMARY KEY, controller_id TEXT NOT NULL, reseller_id TEXT NOT NULL, username TEXT NOT NULL,
+  mac TEXT NOT NULL, ctx TEXT, expires_at BIGINT, created_at BIGINT, UNIQUE (controller_id, username, mac)
+);
+CREATE INDEX IF NOT EXISTS idx_ctl_sessions_user ON controller_sessions(reseller_id, username);
 ALTER TABLE pending_activations ADD COLUMN IF NOT EXISTS client_ip TEXT;
 
 CREATE TABLE IF NOT EXISTS router_metrics (
@@ -865,6 +993,12 @@ export async function ensureSuperAdmin() {
   }
   if (email !== "admin@safelinks.io") {
     await db.prepare("DELETE FROM super_admins WHERE LOWER(email) = 'admin@safelinks.io'").run();
+  }
+  // Lost the phone with the authenticator app? Set ADMIN_2FA_RESET=true on the
+  // server, restart, log in with the password, then remove the variable again.
+  if (process.env.ADMIN_2FA_RESET === "true") {
+    await db.prepare("UPDATE super_admins SET totp_enabled = 0, totp_secret = NULL, totp_recovery = NULL WHERE LOWER(email) = ?").run(email);
+    console.warn("[auth] ADMIN_2FA_RESET=true: two-step login turned off for the super admin. Remove this variable now.");
   }
   return { configured: true, email };
 }

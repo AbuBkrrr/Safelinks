@@ -128,58 +128,60 @@ export function registerPlanPricesRoutes(router) {
   });
 }
 
+// Plans change rarely and the homepage asks on every visit: keep 30 s.
+const publicPlansCache = new Map();
+export function clearPublicPlansCache() { publicPlansCache.clear(); }
+
 export function registerPublicPlansRoutes(router) {
   router.get("/api/plans/public", async (req, res, { query }) => {
     const requested = normalizeCurrency(query?.currency) || null;
+    const hit = publicPlansCache.get(requested || "");
+    if (hit && hit.until > Date.now()) return json(res, 200, hit.body);
 
-    const settings = await db.prepare(
-      "SELECT platform_currency FROM integration_settings WHERE id = 'singleton'"
-    ).get();
+    const [settings, plans, priceRows] = await Promise.all([
+      db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get(),
+      db.prepare("SELECT id, name, price, max_clients, max_devices_per_client, description, billing_type, fee_pct FROM platform_plans").all(),
+      db.prepare("SELECT plan_id, currency, price FROM plan_prices WHERE enabled = 1").all(),
+    ]);
     const platformCurrency = settings?.platform_currency || "USD";
-
-    const plans = await db.prepare(
-      "SELECT id, name, price, max_clients, max_devices_per_client, description FROM platform_plans"
-    ).all();
+    const priceOf = (planId, cur) => priceRows.find((r) => r.plan_id === planId && r.currency === cur);
 
     const out = [];
     for (const p of plans) {
-      let row = null;
-      let usedCurrency = null;
+      let row = requested ? priceOf(p.id, requested) : null;
+      let usedCurrency = row ? requested : null;
       let fallback = false;
-
-      if (requested) {
-        row = await db.prepare(
-          "SELECT price, enabled FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1"
-        ).get(p.id, requested);
-        if (row) usedCurrency = requested;
-      }
-
       if (!row) {
-        row = await db.prepare(
-          "SELECT price, enabled FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1"
-        ).get(p.id, platformCurrency);
+        row = priceOf(p.id, platformCurrency);
         usedCurrency = platformCurrency;
-        fallback = requested && requested !== platformCurrency;
+        fallback = !!(requested && requested !== platformCurrency);
       }
-
-      const price = row ? Number(row.price) : Number(p.price);
-
       out.push({
         id: p.id,
         name: p.name,
-        price,
+        price: row ? Number(row.price) : Number(p.price),
         currency: usedCurrency || platformCurrency,
         fallback,
         max_clients: p.max_clients,
         max_devices_per_client: p.max_devices_per_client,
         description: p.description,
+        billing_type: p.billing_type || "fixed",
+        fee_pct: Number(p.fee_pct) || 0,
       });
     }
 
-    json(res, 200, {
-      requested_currency: requested,
-      platform_currency: platformCurrency,
-      plans: out,
-    });
+    const body = { requested_currency: requested, platform_currency: platformCurrency, plans: out };
+    publicPlansCache.set(requested || "", { until: Date.now() + 30000, body });
+    return json(res, 200, body);
   });
+}
+// What a platform plan costs in the platform currency (the one resellers
+// pay Super Admin in). Prices set per currency on the Platform plans page
+// win; platform_plans.price is only the fallback for a plan with none.
+export async function platformPlanPrice(plan) {
+  const settings = await db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get();
+  const currency = settings?.platform_currency || "USD";
+  if (!plan) return { price: 0, currency };
+  const row = await db.prepare("SELECT price FROM plan_prices WHERE plan_id = ? AND currency = ? AND enabled = 1").get(plan.id, currency);
+  return { price: row ? Number(row.price) : Number(plan.price) || 0, currency };
 }

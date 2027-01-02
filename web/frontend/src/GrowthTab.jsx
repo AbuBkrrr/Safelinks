@@ -104,10 +104,10 @@ function Payouts({ notify }) {
     setBusy(false);
   }
   return (
-    <Panel title="Automatic same-day payouts">
+    <Panel title="Automatic payouts to your bank">
       <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6, marginBottom: 12 }}>
-        Every card and transfer payment from your customers is split by Paystack: your share goes straight to your bank,
-        {` ${d.platformFeePct ?? 5}%`} platform fee is kept. No confirming transfers, no chasing payments.
+        Every card and transfer payment from your customers is split by Paystack: your share is paid to your bank
+        automatically the next business day, and the{` ${d.platformFeePct ?? 5}%`} platform fee is kept. No confirming transfers, no chasing payments.
       </div>
       {d.paystack_subaccount ? (
         <div style={{ background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: 10, padding: 12, marginBottom: 12, fontSize: 13 }}>
@@ -322,15 +322,31 @@ export function RouterSetupPanel({ notify, defaultSsid = "" }) {
   async function create() {
     try { setOut(await http.post("/api/reseller/pairing-codes", f)); } catch (e) { notify?.(e.message); }
   }
+  const [tech, setTech] = useState(false);
+  const step = (n, title, text) => (
+    <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+      <div style={{ flex: "0 0 26px", height: 26, borderRadius: 13, background: T.primary, color: "#fff", fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center" }}>{n}</div>
+      <div><div style={{ fontWeight: 600, fontSize: 13.5, color: T.ink }}>{title}</div><div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.5 }}>{text}</div></div>
+    </div>
+  );
   return (
-    <Panel title="Add a router — one line, any MikroTik">
+    <Panel title="Add a router (MikroTik)">
+      <div style={{ display: "grid", gap: 12, marginBottom: 14 }}>
+        {step(1, "Plug in the cables", "Internet cable (from your modem, Starlink or MiFi) into the router's port 1. Your laptop into port 2, or join the router's WiFi.")}
+        {step(2, "Open the SafeLinks Setup app", <>Download it, open it and sign in with this account. <a href="/downloads/safelinks-installer.exe" style={{ color: T.primary, fontWeight: 600 }}>Download for Windows</a></>)}
+        {step(3, "Click \"Set up router\"", "The app finds the router, clears any old settings and sets up the WiFi, login page and payments. It shows Online here in 2-3 minutes. Nothing to type into the router.")}
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <a href="/downloads/safelinks-installer.exe" style={{ textDecoration: "none" }}><Btn>Download SafeLinks Setup (Windows)</Btn></a>
+        <button onClick={() => setTech(!tech)} style={{ background: "none", border: "none", color: T.sub, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>{tech ? "Hide" : "Show"} technician option (Winbox)</button>
+      </div>
+      {tech && <div style={{ marginTop: 14, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
       <div style={{ fontSize: 13, color: T.sub, marginBottom: 10, lineHeight: 1.5 }}>
-        Fill in the WiFi name, create a setup line, then in Winbox open <b>New Terminal</b> on the router and paste it.
-        The router configures the hotspot, WiFi, DHCP and payments, pairs with your account and shows Online here in about a minute.
+        For technicians: create a setup line, then in Winbox open <b>New Terminal</b> on the router and paste it.
+        It configures the router as it is now (no reset) and shows Online here in about a minute.
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px,1fr))", gap: 10, alignItems: "end" }}>
         <Field label="WiFi name (SSID)"><input style={inputStyle} value={f.ssid} maxLength={32} onChange={(e) => setF({ ...f, ssid: e.target.value })} /></Field>
-        <Field label="WiFi password" hint="empty = open WiFi (normal for hotspots)"><input style={inputStyle} value={f.wifiPassword} onChange={(e) => setF({ ...f, wifiPassword: e.target.value })} /></Field>
         <Field label="Internet (WAN) on ether1">
           <select style={inputStyle} value={f.wanMode} onChange={(e) => setF({ ...f, wanMode: e.target.value })}><option value="dhcp">Automatic (DHCP)</option><option value="pppoe">PPPoE (username/password)</option></select>
         </Field>
@@ -349,6 +365,7 @@ export function RouterSetupPanel({ notify, defaultSsid = "" }) {
           </div>
         </div>
       )}
+      </div>}
     </Panel>
   );
 }

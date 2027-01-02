@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 // Reseller growth tools: earnings dashboard, automatic payouts, customer list
 // + broadcast, promo codes, happy hour / trial / loyalty / referral settings,
 // sales agents with commission, router reboot, message outbox.
@@ -15,7 +16,6 @@ function reseller(req, res) {
   return a.user.resellerId;
 }
 
-const PLATFORM_FEE_PCT = () => Number(process.env.PLATFORM_FEE_PCT || 5);
 const DAY = 86400e3;
 
 /** Revenue figures used by the dashboard and the daily summary message. */
@@ -23,7 +23,8 @@ export async function earnings(resellerId, sinceMs) {
   const rows = await db.prepare(`
     SELECT p.amount, p.time, p.plan_id, pl.name AS plan_name, v.router_id
     FROM payments p LEFT JOIN plans pl ON pl.id = p.plan_id LEFT JOIN vouchers v ON v.id = p.voucher_id
-    WHERE p.reseller_id = ? AND p.status = 'paid' AND COALESCE(p.purpose_kind,'voucher') <> 'wallet' AND p.time >= ?`).all(resellerId, sinceMs);
+    WHERE p.reseller_id = ? AND p.status = 'paid' AND COALESCE(p.purpose_kind,'voucher') <> 'wallet' AND p.time >= ?
+      AND COALESCE(p.user_type,'') <> 'reseller'`).all(resellerId, sinceMs);
   const byDay = {}, byPlan = {}, byHour = Array(24).fill(0), byRouter = {};
   let total = 0;
   for (const r of rows) {
@@ -64,7 +65,7 @@ export function registerGrowthRoutes(router) {
     const r = await db.prepare(`SELECT notify_phone, trial_enabled, trial_minutes, loyalty_every, referral_reward_minutes,
       happy_hour_start, happy_hour_end, happy_hour_pct, daily_summary, payout_bank_code, payout_account_number, payout_account_name, paystack_subaccount
       FROM resellers WHERE id = ?`).get(rid);
-    json(res, 200, { ...r, smsProvider: providerConfigured(), paystack: paystack.isEnabled(), platformFeePct: PLATFORM_FEE_PCT() });
+    json(res, 200, { ...r, smsProvider: providerConfigured(), paystack: paystack.isEnabled(), platformFeePct: await (await import("../fees.js")).resellerFeePct(rid) });
   });
 
   router.put("/api/reseller/growth-settings", async (req, res, { body }) => {
@@ -94,12 +95,17 @@ export function registerGrowthRoutes(router) {
     const bankCode = String(body?.bankCode || "").trim(), acct = String(body?.accountNumber || "").replace(/\D/g, "");
     if (!bankCode || acct.length !== 10) return json(res, 400, { error: "Choose your bank and enter the 10-digit account number" });
     const r = await db.prepare("SELECT company_name, paystack_subaccount FROM resellers WHERE id = ?").get(rid);
+    const taken = await db.prepare("SELECT id FROM resellers WHERE payout_bank_code = ? AND payout_account_number = ? AND id <> ?").get(bankCode, acct, rid);
+    if (taken) return json(res, 409, { error: "This bank account is already used by another SafeLinks account. Each account needs its own." });
     try {
       const accountName = await paystack.resolveAccount(acct, bankCode);
-      const code = await paystack.upsertSubaccount({ existingCode: r.paystack_subaccount, businessName: r.company_name, bankCode, accountNumber: acct, platformPercent: PLATFORM_FEE_PCT() });
+      const { resellerFeePct } = await import("../fees.js");
+      const pct = await resellerFeePct(rid);
+      const code = await paystack.upsertSubaccount({ existingCode: r.paystack_subaccount, businessName: r.company_name, bankCode, accountNumber: acct, platformPercent: pct });
+      await db.prepare("UPDATE resellers SET subaccount_pct = ? WHERE id = ?").run(pct, rid);
       await db.prepare("UPDATE resellers SET paystack_subaccount = ?, payout_bank_code = ?, payout_account_number = ?, payout_account_name = ? WHERE id = ?")
         .run(code, bankCode, acct, accountName, rid);
-      json(res, 200, { ok: true, accountName, subaccount: code, platformFeePct: PLATFORM_FEE_PCT() });
+      json(res, 200, { ok: true, accountName, subaccount: code, platformFeePct: pct });
     } catch (e) { json(res, 400, { error: e.message || "Could not set up payouts" }); }
   });
 
@@ -202,7 +208,7 @@ export function registerGrowthRoutes(router) {
     for (let i = 0; i < count; i++) {
       // Long validity until first use; the portal redeem sets the real expiry.
       const v = await issueVoucher({ resellerId: rid, plan, source: "card", agentId: agent?.id || null, durationMs: 365 * DAY });
-      await db.prepare("UPDATE vouchers SET status = 'unused' WHERE id = ?").run(v.id);
+      await db.prepare("UPDATE vouchers SET status = 'unused', sale_price = ? WHERE id = ?").run(Number(plan.price) || 0, v.id);
       cards.push({ code: v.username, password: v.password, plan: plan.name, price: plan.price });
     }
     // Unused cards are not live on the routers until redeemed.
@@ -220,6 +226,44 @@ export function registerGrowthRoutes(router) {
       .run(id("cmd"), r.router_id, "reboot", "{}", "pending", Date.now());
     json(res, 200, { ok: true, message: "Reboot queued; the router restarts on its next check-in (within 15s)." });
   });
+
+  // ---- routers: remote factory reset + fresh SafeLinks setup ----------------
+  // The router downloads a new setup script, wipes its configuration and runs
+  // the script on the way back up. It re-pairs as the same router (by its
+  // hardware id) and active customers' logins are pushed back to it.
+  router.post("/api/reseller/routers/:routerId/reconfigure", async (req, res, { params, body }) => {
+    const rid = reseller(req, res); if (!rid) return;
+    const r = await db.prepare("SELECT router_id, status FROM routers WHERE router_id = ? AND reseller_id = ?").get(params.routerId, rid);
+    if (!r) return json(res, 404, { error: "Router not found" });
+    if (r.status !== "online") return json(res, 409, { error: "This router is offline. It must be online to receive the reset." });
+    const b = body || {};
+    const last = await db.prepare("SELECT config FROM pairing_codes WHERE router_id = ? AND status = 'used' ORDER BY created_at DESC LIMIT 1").get(r.router_id);
+    let prev = {};
+    try { prev = JSON.parse(last?.config || "{}"); } catch (_) {}
+    const rs = await db.prepare("SELECT ssid, company_name FROM resellers WHERE id = ?").get(rid);
+    const config = {
+      ...prev,
+      ssid: String(b.ssid || prev.ssid || rs?.ssid || rs?.company_name || "SafeLinks-WiFi").slice(0, 32),
+      wifiPassword: "", // hotspot WiFi is always open
+      // The router makes its own admin password during setup and reports it
+      // to SafeLinks only (Super Admin); resellers never see it.
+      reset: true,
+    };
+    if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, rid);
+    const now = Date.now();
+    const code = crypto.randomBytes(4).toString("hex").slice(0, 6).toUpperCase();
+    await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
+      .run(id("pc"), rid, code, "pending", now + 30 * 60000, now, JSON.stringify(config));
+    await db.prepare("DELETE FROM router_commands WHERE router_id = ? AND type = 'reconfigure' AND status = 'pending'").run(r.router_id);
+    await db.prepare("INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES (?,?,?,?,?,?)")
+      .run(id("cmd"), r.router_id, "reconfigure", JSON.stringify({ username: code }), "pending", now);
+    json(res, 200, { ok: true, code, ssid: config.ssid, message: "Reset queued. The router wipes its settings, sets itself up again and shows Online in about 2-3 minutes." });
+  });
+}
+
+export function routerAdminPassword() {
+  const abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.randomBytes(12), (x) => abc[x % abc.length]).join("");
 }
 
 export { naira, queueForReseller };

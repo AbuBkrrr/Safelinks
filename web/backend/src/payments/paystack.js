@@ -3,6 +3,7 @@
 // Uses only Node built-in https — no SDK dependency.
 
 import https from "node:https";
+import http from "node:http";
 import crypto from "node:crypto";
 
 const SECRET_KEY = () => process.env.PAYSTACK_SECRET_KEY || "";
@@ -14,10 +15,12 @@ export function isEnabled() {
 function paystackRequest(method, path, body) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
-    const req = https.request(
+    // PAYSTACK_API_URL is for test labs only (a mock Paystack); live uses api.paystack.co.
+    const base = new URL(process.env.PAYSTACK_API_URL || "https://api.paystack.co");
+    const req = (base.protocol === "http:" ? http : https).request(
       {
-        hostname: "api.paystack.co",
-        port: 443,
+        hostname: base.hostname,
+        port: base.port || (base.protocol === "http:" ? 80 : 443),
         path,
         method,
         headers: {
@@ -44,7 +47,15 @@ function paystackRequest(method, path, body) {
 }
 
 // Initialize a transaction. Returns { authorization_url, reference }.
-export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount }) {
+// Pay-as-you-go plans: SafeLinks keeps exactly its fee from this payment
+// (overrides the subaccount's default split) and the reseller's share
+// carries Paystack's own charge.
+function splitOverride(platformFee) {
+  if (!(Number(platformFee) > 0)) return {};
+  return { transaction_charge: Math.round(Number(platformFee) * 100), bearer: "subaccount" };
+}
+
+export async function initiatePayment({ amountMajor, currency, email, reference, callbackUrl, metadata, subaccount, platformFee, channels }) {
   const amountMinor = Math.round(Number(amountMajor) * 100); // Paystack uses kobo/cents
   const { status, body } = await paystackRequest("POST", "/transaction/initialize", {
     email,
@@ -53,7 +64,10 @@ export async function initiatePayment({ amountMajor, currency, email, reference,
     reference,
     callback_url: callbackUrl,
     metadata,
-    ...(subaccount ? { subaccount } : {}),
+    // Limit the checkout to one way of paying (e.g. ["bank"] = Pay with OPay
+    // and other bank apps). Omitted = every channel enabled on the account.
+    ...(Array.isArray(channels) && channels.length ? { channels } : {}),
+    ...(subaccount ? { subaccount, ...splitOverride(platformFee) } : {}),
   });
   if (status !== 200 || !body.status) {
     throw new Error(body.message || `Paystack init failed (HTTP ${status})`);
@@ -99,7 +113,7 @@ export function verifyWebhookSignature(rawBody, signature) {
 // then sends charge.success to our webhook, which unlocks access with no
 // human in the loop. Requires "Pay with Transfer" enabled on the Paystack
 // account. Response fields are read defensively.
-export async function chargeBankTransfer({ amountMajor, email, reference, metadata, subaccount, expiresInMinutes = 30 }) {
+export async function chargeBankTransfer({ amountMajor, email, reference, metadata, subaccount, platformFee, expiresInMinutes = 30 }) {
   const body = {
     email,
     amount: Math.round(Number(amountMajor) * 100),
@@ -107,7 +121,7 @@ export async function chargeBankTransfer({ amountMajor, email, reference, metada
     metadata,
     bank_transfer: { account_expires_at: new Date(Date.now() + expiresInMinutes * 60000).toISOString() },
   };
-  if (subaccount) body.subaccount = subaccount;
+  if (subaccount) Object.assign(body, { subaccount }, splitOverride(platformFee));
   const { status, body: r } = await paystackRequest("POST", "/charge", body);
   const d = r?.data || {};
   if (!(status >= 200 && status < 300) || !r?.status || !d.account_number) {
@@ -143,8 +157,16 @@ export async function resolveAccount(accountNumber, bankCode) {
   return body.data?.account_name || null;
 }
 
+/** Change only the default split SafeLinks keeps from this subaccount. */
+export async function setSubaccountPercent(code, percent) {
+  const { status, body } = await paystackRequest("PUT", `/subaccount/${encodeURIComponent(code)}`, { percentage_charge: percent });
+  if (status !== 200 || !body.status) throw new Error(body.message || `HTTP ${status}`);
+}
+
 export async function upsertSubaccount({ existingCode, businessName, bankCode, accountNumber, platformPercent }) {
-  const payload = { business_name: businessName, settlement_bank: bankCode, account_number: accountNumber, percentage_charge: platformPercent };
+  // settlement_schedule "auto": Paystack pays the subaccount's share to the
+  // reseller's bank automatically on the next business day (T+1).
+  const payload = { business_name: businessName, settlement_bank: bankCode, account_number: accountNumber, percentage_charge: platformPercent, settlement_schedule: "auto" };
   const { status, body } = existingCode
     ? await paystackRequest("PUT", `/subaccount/${encodeURIComponent(existingCode)}`, payload)
     : await paystackRequest("POST", "/subaccount", payload);

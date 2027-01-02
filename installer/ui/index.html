@@ -114,9 +114,9 @@
   <div id="s-login" class="screen">
     <div class="login-card">
       <h2>Sign in to SAFE_Links</h2>
-      <div class="sub">Use the reseller account you created at safelinks.name.ng</div>
+      <div class="sub">Use the reseller account you created at safelinks.com.ng</div>
       <div class="section">
-        <button id="btn-google" class="google" style="width:100%;">
+        <button id="btn-google" class="google" style="width:100%;display:none;">
           <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
             <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3c-1.6 4.7-6.1 8-11.3 8-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.1 7.9 3l5.7-5.7C34 6.3 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/>
             <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.1 7.9 3l5.7-5.7C34 6.3 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
@@ -126,7 +126,7 @@
           Continue with Google
         </button>
 
-        <div class="divider">or sign in with email</div>
+        <div class="divider" id="google-divider" style="display:none;">or sign in with email</div>
 
         <label for="in-email">Email</label>
         <input id="in-email" type="email" placeholder="you@example.com" autocomplete="username" />
@@ -234,7 +234,7 @@
       </div>
       <div class="field">
         <label>Router admin password</label>
-        <input id="cfg-pass" type="password" placeholder="(blank for factory-default MikroTik)" />
+        <input id="cfg-pass" type="password" placeholder="(blank for a factory-new MikroTik or OpenWrt)" />
       </div>
     </div>
     <div style="margin-bottom:14px; text-align:right;">
@@ -242,11 +242,11 @@
     </div>
     <div class="field">
       <label>WiFi network name (SSID)</label>
-      <input id="cfg-ssid" type="text" placeholder="SAFE_Links-WiFi" />
+      <input id="cfg-ssid" type="text" placeholder="SAFE_Links-WiFi" autocomplete="off" name="sl-wifi-name" />
     </div>
     <div class="field">
-      <label>WiFi password (min 8 characters)</label>
-      <input id="cfg-wifi-pass" type="text" placeholder="e.g. MyBusiness2026" />
+      <div style="font-size:12px;color:#94a3b8">The WiFi is open: customers join without a password and go straight to your payment page.</div>
+      <input id="cfg-wifi-pass" type="hidden" value="" />
     </div>
 
     <div class="btn-row">
@@ -276,7 +276,7 @@ const { invoke } = window.__TAURI__.core;
     __pollTimer = setInterval(async () => {
       const auth = localStorage.getItem('auth_token');
       if (!auth) return;
-      const base = 'https://safelinks.name.ng';
+      const base = 'https://safelinks.com.ng';
       try {
         const res = await fetch(base + '/api/reseller/commands', { headers: { Authorization: 'Bearer ' + auth }});
         if (res.ok) {
@@ -308,6 +308,14 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 let routerState = null;
 let currentSession = null;
+
+// Show "Continue with Google" only when SafeLinks has Google sign-in set up.
+fetch('https://safelinks.com.ng/api/auth/providers').then(function (r) { return r.json(); }).then(function (p) {
+  if (p && p.google) {
+    document.getElementById('btn-google').style.display = 'flex';
+    document.getElementById('google-divider').style.display = '';
+  }
+}).catch(function () {});
 
 function show(screen) {
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 's-' + screen));
@@ -374,7 +382,7 @@ function renderSession(sess) {
     var tok = localStorage.getItem('auth_token') || '';
     var frame = document.getElementById('dashboard-frame');
     if (frame) {
-      frame.src = 'https://www.safelinks.name.ng/?token=' + encodeURIComponent(tok);
+      frame.src = 'https://safelinks.com.ng/?token=' + encodeURIComponent(tok);
     }
   } catch (e) { console.warn('iframe load failed', e); }
   
@@ -524,7 +532,31 @@ document.getElementById('btnScan').onclick = async () => {
 };
 
 // ---------- Router configuration modal ----------
+// Turns a login/connection failure into advice a non-technical owner can
+// act on. Home routers (TP-Link Archer, Tenda, Huawei, ZTE...) refuse the
+// remote login SafeLinks uses and can't show a payment page anyway.
+function routerAdvice(err) {
+  var e = String(err || '');
+  var low = e.toLowerCase();
+  var loginFail = /authentication rejected|auth(entication)? failed|permission denied/.test(low);
+  var noConnect = /timed out connecting|connection refused|no route|unreachable|no common/.test(low);
+  if (!loginFail && !noConnect) return '';
+  var d = window.__cfgDevice || {};
+  var vendor = String(d.vendor || '').toLowerCase();
+  var isMikrotik = vendor.indexOf('mikrotik') !== -1 || vendor.indexOf('routerboard') !== -1;
+  if (isMikrotik && loginFail) {
+    return '\n\nThe router refused this password. If SafeLinks set up this MikroTik before, it has a new secret password: ' +
+      'see Super Admin > Live routers > Router password, or hold the router\'s reset button for 5 seconds and try again with the password blank.';
+  }
+  if (isMikrotik) return '';
+  return '\n\nThis looks like a home router (for example TP-Link, Tenda, Huawei or ZTE). These can\'t be set up by SafeLinks: ' +
+    'they don\'t allow the remote login it uses and can\'t show a payment page.\n\n' +
+    'SafeLinks sets up MikroTik and OpenWrt / GL.iNet routers. TP-Link Omada and Ubiquiti UniFi connect from your dashboard.\n\n' +
+    'You can still use this router as an extra WiFi access point behind your MikroTik: switch it to "Access Point" mode, ' +
+    'give its WiFi the same name with no password, and connect it with a cable to a MikroTik port (not port 1).';
+}
 function openCfgModal(device) {
+  window.__cfgDevice = device || null;
   document.getElementById('cfg-ip').textContent = device.ip;
   var st = document.getElementById('cfg-status');
   st.style.display = 'none';
@@ -596,7 +628,9 @@ async function runCheckStatus() {
       } catch (_) {}
     }
   } catch (e) {
-    checksEl.innerHTML = '<div style="color:#fc8181; font-size:12.5px;">Check failed: ' + e + '</div>';
+    var adv = routerAdvice(e);
+    checksEl.innerHTML = '<div style="color:#fc8181; font-size:12.5px;">Check failed: ' + e + '</div>' +
+      (adv ? '<div style="color:#cbd5e1; font-size:12.5px; white-space:pre-wrap; margin-top:6px;">' + adv.trim().replace(/</g, '&lt;') + '</div>' : '');
     var eStr = String(e).toLowerCase();
     if (eStr.indexOf('auth') !== -1 || eStr.indexOf('password') !== -1 || eStr.indexOf('login') !== -1 || eStr.indexOf('credential') !== -1) {
       var af = document.getElementById('cfg-admin-fields');
@@ -693,7 +727,7 @@ async function runTestSsh() {
     var r = await invoke('installer_router_test_ssh', { ip: ip, user: user, password: pass });
     cfgSetStatus('SUCCESS\n' + r.identity + '\n' + r.resource, '#22c55e');
   } catch (e) {
-    cfgSetStatus('FAILED: ' + e, '#fc8181');
+    cfgSetStatus('FAILED: ' + e + routerAdvice(e), '#fc8181');
   }
 }
 document.getElementById('cfg-test').onclick = runTestSsh;
@@ -706,7 +740,6 @@ document.getElementById('cfg-apply').onclick = async function() {
   var wifiPassword = document.getElementById('cfg-wifi-pass').value;
   if (!ip) return;
   if (!ssid) { cfgSetStatus('SSID is required', '#fc8181'); return; }
-  if (wifiPassword.length < 8) { cfgSetStatus('WiFi password must be at least 8 characters', '#fc8181'); return; }
   var __rid = localStorage.getItem('reseller_id') || '';
   if (!__rid) {
     __rid = __decodeJwtResellerId(localStorage.getItem('auth_token') || '');
@@ -727,7 +760,7 @@ document.getElementById('cfg-apply').onclick = async function() {
   try {
     var auth = localStorage.getItem('auth_token') || '';
     cfgSetStatus('Generating pairing code...', '#fbbf24');
-    var codeRes = await fetch('https://safelinks.name.ng/api/reseller/pairing-codes', {
+    var codeRes = await fetch('https://safelinks.com.ng/api/reseller/pairing-codes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + auth },
       body: '{}'
@@ -750,10 +783,18 @@ document.getElementById('cfg-apply').onclick = async function() {
       (r.ok ? 'SUCCESS' : 'PARTIAL') + ' -- applied ' + r.applied + ', failed ' + r.failed + '\n\n' + tail,
       r.ok ? '#22c55e' : '#fbbf24'
     );
-    // Auto-run readiness check after Apply
-    runCheckStatus();
+    // After setup the router restarts as a hotspot on a new address
+    // (192.168.88.1) with a password SafeLinks keeps, so checking the old
+    // address would only time out. The dashboard shows it from now on.
+    if (r.ok) {
+      cfgSetStatus((r.ok ? 'SUCCESS' : 'PARTIAL') + ' -- applied ' + r.applied + ', failed ' + r.failed + '\n\n' + tail +
+        '\n\nDone. Customers can now join the WiFi "' + ssid + '" and the payment page opens by itself. ' +
+        'This router is now managed from your SafeLinks dashboard.', '#22c55e');
+    } else {
+      runCheckStatus();
+    }
   } catch (e) {
-    cfgSetStatus('FAILED: ' + e, '#fc8181');
+    cfgSetStatus('FAILED: ' + e + routerAdvice(e), '#fc8181');
   }
 };
 // ---------- end modal ----------
@@ -788,14 +829,14 @@ document.getElementById('btn-signup').onclick = async () => {
     var tok = localStorage.getItem('auth_token') || '';
     var frame = document.getElementById('dashboard-frame');
     if (frame) {
-      frame.src = 'https://www.safelinks.name.ng/?token=' + encodeURIComponent(tok);
+      frame.src = 'https://safelinks.com.ng/?token=' + encodeURIComponent(tok);
     }
     show('dashboard');
   };
   var b2 = document.getElementById('btn-success-portal');
   if (b2) b2.onclick = function () {
     var rid = localStorage.getItem('reseller_id') || '';
-    var u = 'https://www.safelinks.name.ng/portal/' + encodeURIComponent(rid);
+    var u = 'https://safelinks.com.ng/portal/' + encodeURIComponent(rid);
     try {
       // Use Tauri shell plugin to open the system browser safely
       if (window.__TAURI__ && window.__TAURI__.shell) {
@@ -853,7 +894,6 @@ async function _optBSaveSetupFile() {
   var ssid = document.getElementById('cfg-ssid').value.trim();
   var wifiPassword = document.getElementById('cfg-wifi-pass').value;
   if (!ssid) { cfgSetStatus('SSID is required', '#fc8181'); return; }
-  if (wifiPassword.length < 8) { cfgSetStatus('WiFi password must be at least 8 characters', '#fc8181'); return; }
 
   cfgSetStatus('Saving setup file...', '#fbbf24');
   invoke('installer_save_rsc', {
@@ -888,7 +928,7 @@ async function _optBSaveSetupFile() {
 window.addEventListener('message', function(ev) {
   console.log('[shell] Message received from:', ev.origin, ev.data);
   // SECURITY: Only accept messages from our dashboard
-  if (!ev.origin.includes('safelinks.name.ng') && !ev.origin.includes('localhost')) {
+  if (!ev.origin.includes('safelinks.com.ng') && !ev.origin.includes('localhost')) {
     console.warn('[shell] Blocked message from untrusted origin:', ev.origin);
     return;
   }

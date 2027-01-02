@@ -3,9 +3,18 @@ import { ChevronRight, ArrowLeft, Wifi, Clock, Mail, MessageCircle, AlertCircle,
 import { T, Btn, Field, inputStyle, TransferPayBlock, Loading, formatMoney, AttachmentPicker } from "./ui.jsx";
 import { UsageCard, TrialCard, PromoFields, AccountPanel } from "./PortalExtras.jsx";
 import { api, fileToBase64 } from "./api.js";
-import { Html5Qrcode } from "html5-qrcode";
 import { useResource } from "./hooks.js";
 import { t } from "./i18n.js";
+
+// The router hands over mac, ip, dst and login after "#" (never sent to the
+// server: the web host's firewall rejects queries containing "http://").
+// Older routers still use "?"; values after "#" win.
+function pageParams() {
+  const p = new URLSearchParams(window.location.search);
+  const h = window.location.hash.replace(/^#/, "");
+  if (h.includes("=")) for (const [k, v] of new URLSearchParams(h)) p.set(k, v);
+  return p;
+}
 
 /**
  * SAFE_Links Captive Portal - Complete end-to-end payment & voucher flow
@@ -29,6 +38,19 @@ import { t } from "./i18n.js";
  * - Professional typography & spacing
  */
 
+// "2 min", "1 hour", "30 days" from a plan's length fields.
+function planLength(p) {
+  const v = Number(p?.duration_value);
+  if (v > 0) {
+    const u = String(p.duration_unit || "day").replace(/s$/, "");
+    const word = u === "minute" ? "min" : u;
+    return `${v} ${word}${v > 1 && word !== "min" ? "s" : ""}`;
+  }
+  const m = String(p?.duration || "").match(/^(\d+)\s*(m|min|h|d|w)$/i);
+  if (m) { const n = Number(m[1]); const w = { m: "min", min: "min", h: "hour", d: "day", w: "week" }[m[2].toLowerCase()]; return `${n} ${w}${n > 1 && w !== "min" ? "s" : ""}`; }
+  return p?.duration || "";
+}
+
 export default function CaptivePortal({ resellerId, notify, onExit }) {
   const info = useResource(() => api.portalInfo(resellerId), [resellerId]);
   const plansRes = useResource(() => api.portalPlans(resellerId), [resellerId], (r) => r.plans);
@@ -38,6 +60,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [form, setForm] = useState({ name: "", email: "", phone: "", business: "" });
   const [method, setMethod] = useState("Card");
+  const [manualPay, setManualPay] = useState(false);
   const [reference, setReference] = useState("");
   const [receiptUrl, setReceiptUrl] = useState(null);
   const [processing, setProcessing] = useState(false);
@@ -69,15 +92,16 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // ===== EXTRACT CLIENT MAC & IP =====
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
-      setClientMac(params.get("mac") || null);
+      const params = pageParams();
+      // MikroTik/OpenWrt send ?mac=, Omada ?clientMac=, UniFi ?id=.
+      setClientMac(params.get("mac") || params.get("clientMac") || params.get("id") || null);
       setClientIp(params.get("ip") || null);
     } catch (_) {}
   }, []);
 
   // ===== ONE-TAP RENEW LINK (?renew=<token>&plan=<id>&phone=<n>) =====
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search);
+    const q = pageParams();
     const tok = q.get("renew"), planId = q.get("plan");
     if (!tok || !planId || !plansRes.data) return;
     const p = (plansRes.data || []).find((x) => x.id === planId);
@@ -178,6 +202,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
         if (!window.isSecureContext && window.location.hostname !== "localhost") {
           throw new Error("Camera access requires HTTPS");
         }
+        // Loaded only when someone scans: it is most of the page weight.
+        const { Html5Qrcode } = await import("html5-qrcode");
         scanner = new Html5Qrcode("qr-reader");
         scannerRef.current = scanner;
         await scanner.start(
@@ -219,7 +245,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // ===== AUTO-REDEEM FROM URL PARAMETER =====
   useEffect(() => {
     try {
-      const params = new URLSearchParams(window.location.search);
+      const params = pageParams();
       const vCode = params.get('voucher');
       if (vCode && step === "connect" && clientMac) {
         redeemCode(vCode);
@@ -306,8 +332,30 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // Log this device in on the hotspot router with the voucher. The router's
   // login page URL arrives as ?login= (from its login.html hand-off); the
   // router then enforces the plan's speed, device limit, data and time.
+  async function loginThroughController(params) {
+    const base = import.meta.env.VITE_API_URL || "";
+    const g = (k) => params.get(k) || "";
+    try {
+      const r = await fetch(`${base}/api/portal/${resellerId}/controller-login`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          controllerId: g("c"), username: voucher.username, password: voucher.password || voucher.username,
+          clientMac: g("clientMac") || g("id") || g("mac"), apMac: g("apMac") || g("ap"), gatewayMac: g("gatewayMac"), vid: g("vid"),
+          ssidName: g("ssidName") || g("ssid"), radioId: g("radioId"), site: g("site"), clientIp: g("clientIp"),
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setError(j.error || "Could not connect you. Please try again."); return; }
+      window.location.assign(g("redirectUrl") || g("url") || g("dst") || "http://neverssl.com");
+    } catch (_) {
+      setError("Could not connect you. Please try again.");
+    }
+  }
+
   function openBrowsingDestination() {
-    const params = new URLSearchParams(window.location.search);
+    const params = pageParams();
+    // Omada / UniFi: SafeLinks tells the WiFi controller to let this phone on.
+    if (params.get("c") && voucher?.username) { loginThroughController(params); return; }
     const dst = params.get("dst") || "http://neverssl.com";
     const loginUrl = params.get("login") || "http://login.wifi/login";
     if (voucher?.username) {
@@ -330,6 +378,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   // The router picks up the new login on its next check-in (<=15s).
   useEffect(() => {
     if (step !== "confirmed" || !voucher?.username) return;
+    // Controller WiFi: nothing to wait for, the login goes through SafeLinks.
+    if (pageParams().get("c")) { setRouterReady(true); return; }
     setRouterReady(false);
     let stopped = false, tries = 0;
     const base = import.meta.env.VITE_API_URL || "";
@@ -395,7 +445,8 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   }, [transfer, step, resellerId, notify]);
 
   // ===== CARD PAYMENT SUBMISSION =====
-  async function submitCard() {
+  async function submitCard(channel) {
+    const ch = typeof channel === "string" ? channel : undefined;
     setProcessing(true);
     setError(null);
     try {
@@ -416,11 +467,13 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
           promoCode: promo, referralCode: referral, renewToken,
           clientMac,
           clientIp,
+          channel: ch,
+          returnUrl: window.location.href,
         }),
       });
 
       const j = await r.json();
-      if (r.ok && j.free) { setMethod("Instant Transfer"); setTransfer({ reference: j.reference, free: true }); setProcessing(false); return; }
+      if (r.ok && j.free) { setMethod("Bank Transfer"); setTransfer({ reference: j.reference, free: true }); setProcessing(false); return; }
       if (!r.ok || !j.checkoutUrl) {
         throw new Error(j.error || "Payment initialization failed");
       }
@@ -428,6 +481,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
       try {
         localStorage.setItem("safelinks_pending_id", j.pendingActivationId);
         localStorage.setItem("safelinks_reseller_id", resellerId);
+        localStorage.setItem("safelinks_portal_url", window.location.href);
       } catch (_) {}
 
       window.location.href = j.checkoutUrl;
@@ -454,7 +508,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   if (info.loading) {
     return (
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: T.bg }}>
-        <a href={"mailto:" + (info.data?.contactEmail || "support@safelinks.name.ng")} style={{ position: "fixed", bottom: 20, right: 20, background: "#1e293b", color: "#fff", padding: "12px 16px", borderRadius: "50px", textDecoration: "none", fontWeight: 600, boxShadow: "0 4px 12px rgba(0,0,0,0.2)", zIndex: 999 }}>💬 Support</a>
+        <a href={"mailto:" + (info.data?.contactEmail || "contact@safelinks.com.ng")} style={{ position: "fixed", bottom: 20, right: 20, background: "#1e293b", color: "#fff", padding: "12px 16px", borderRadius: "50px", textDecoration: "none", fontWeight: 600, boxShadow: "0 4px 12px rgba(0,0,0,0.2)", zIndex: 999 }}>💬 Support</a>
         <Loading text="Loading portal…" />
       </div>
     );
@@ -476,7 +530,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
   if (suspended) {
     return (
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: T.bg, padding: 20 }}>
-        <a href={`mailto:${info.data?.contactEmail || "support@safelinks.name.ng"}`} 
+        <a href={`mailto:${info.data?.contactEmail || "contact@safelinks.com.ng"}`} 
           style={{ position: "fixed", bottom: 20, right: 20, background: T.primary, color: "#fff", padding: "10px 14px", borderRadius: "50px", textDecoration: "none", fontWeight: 600, fontSize: 13, boxShadow: "0 4px 12px rgba(0,0,0,0.2)", zIndex: 999 }}>
           Support
         </a>
@@ -487,9 +541,12 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
             Your subscription has expired or been suspended. Renew to reconnect.
           </div>
           <Btn onClick={() => {
-            const params = new URLSearchParams(window.location.search);
+            const params = pageParams();
             params.delete("suspended");
-            window.location.search = params.toString();
+            // Keep router values after "#": the web host's firewall rejects
+            // any query holding "http://" (403 Forbidden).
+            window.location.hash = params.toString();
+            window.location.reload();
           }} style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}>
             Renew Subscription
           </Btn>
@@ -710,7 +767,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                     <div>
                       <div style={{ fontWeight: 700, fontSize: 14, color: T.ink }}>{p.name}</div>
                       <div style={{ fontSize: 12, color: T.sub, marginTop: 4 }}>
-                        {p.device_limit} devices · {p.bandwidth} Mbps · {p.duration}
+                        {p.device_limit} {Number(p.device_limit) === 1 ? "device" : "devices"} · {p.bandwidth} Mbps · {planLength(p)}
                       </div>
                     </div>
                     <div style={{ fontWeight: 700, fontSize: 16, color: reseller.color || T.primary, whiteSpace: "nowrap", marginLeft: 8 }}>
@@ -729,7 +786,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                 {selectedPlan.name}
               </div>
               <div style={{ fontSize: 12, color: T.sub, marginBottom: 16 }}>
-                {formatMoney(selectedPlan.price, cur)} for {selectedPlan.duration}
+                {formatMoney(selectedPlan.price, cur)} for {planLength(selectedPlan)}
               </div>
               <Field label="Full Name"><input style={inputStyle} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="John Doe" /></Field>
               <Field label="Email (optional)"><input style={inputStyle} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="john@example.com" /></Field>
@@ -738,7 +795,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               {error && <div style={{ color: T.danger, fontSize: 12.5, marginBottom: 12 }}>{error}</div>}
               <Btn
                 disabled={!form.name || !form.phone}
-                onClick={() => { setError(null); setMethod(reseller.instantTransfer ? "Instant Transfer" : "Card"); setStep("payment"); }}
+                onClick={() => { setError(null); setMethod(reseller.instantTransfer ? "OPay" : "Card"); setStep("payment"); }}
                 style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}
               >
                 Continue to Payment
@@ -752,10 +809,10 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 14, color: T.ink }}>Choose Payment Method</div>
 
               <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
-                {(reseller.instantTransfer ? ["Instant Transfer", "Card", "USSD", "Bank Transfer"] : ["Card", "USSD", "Bank Transfer"]).map((m) => (
+                {(reseller.instantTransfer ? ["OPay", "Card", "USSD", "Bank Transfer"] : ["Card", "USSD", "Bank Transfer"]).map((m) => (
                   <div
                     key={m}
-                    onClick={() => { setMethod(m); setError(null); }}
+                    onClick={() => { setMethod(m); setError(null); setManualPay(false); }}
                     style={{
                       flex: 1,
                       minWidth: 80,
@@ -770,12 +827,22 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                       background: method === m ? `${reseller.color || T.primary}08` : "#fff",
                     }}
                   >
-                    {m === "Card" ? "💳" : m === "USSD" ? "📱" : m === "Instant Transfer" ? "⚡" : "🏦"} {m}
+                    {m === "Card" ? "💳 Card" : m === "USSD" ? "📱 USSD" : m === "OPay" ? "⚡ Instant (OPay)" : "🏦 Bank Transfer"}
                   </div>
                 ))}
               </div>
 
-              {method === "Instant Transfer" ? (
+              {method === "OPay" ? (
+                <div>
+                  <div style={{ fontSize: 12.5, color: T.sub, marginBottom: 12, lineHeight: 1.5 }}>
+                    Pay {formatMoney(selectedPlan.price, cur)} from your OPay account (or another bank app) right here. Choose <b>OPay</b> on the next screen and approve; you're connected straight after.
+                  </div>
+                  <Btn disabled={processing} onClick={() => submitCard("bank")} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
+                    {processing ? "Opening…" : "Pay with OPay"}
+                  </Btn>
+                  {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
+                </div>
+              ) : method === "Bank Transfer" && ((reseller.instantTransfer && !manualPay) || transfer?.free) ? (
                 <div>
                   {transfer?.free ? (
                     <div style={{ textAlign: "center", padding: 12, fontSize: 13, color: T.success, fontWeight: 600 }}>Free with your code — activating…</div>
@@ -812,14 +879,19 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
                     </div>
                   )}
                   {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
+                  {!transfer && (
+                    <button type="button" onClick={() => setManualPay(true)} style={{ background: "none", border: 0, color: T.sub, fontSize: 12, textDecoration: "underline", cursor: "pointer", marginTop: 12, padding: 0 }}>
+                      Or pay {reseller.companyName} directly and send proof
+                    </button>
+                  )}
                 </div>
               ) : method === "Card" || method === "USSD" ? (
                 <div>
                   <div style={{ fontSize: 12, color: T.sub, marginBottom: 12 }}>
-                    {method === "Card" && "Pay instantly with your card, USSD, or mobile money"}
+                    {method === "Card" && "Pay instantly with your debit card"}
                     {method === "USSD" && "Send USSD code to pay instantly"}
                   </div>
-                  <Btn disabled={processing} onClick={submitCard} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
+                  <Btn disabled={processing} onClick={() => submitCard(method === "Card" ? "card" : "ussd")} style={{ width: "100%", justifyContent: "center", padding: "12px 0", fontSize: 15 }}>
                     {processing ? "Processing…" : `Proceed to ${method === "Card" ? "Payment" : "USSD"}`}
                   </Btn>
                   {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 8 }}>{error}</div>}
@@ -884,6 +956,9 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               <Btn onClick={() => { setIsExpired(false); setStep("plans"); }} style={{ width: "100%", justifyContent: "center", padding: "12px 0" }}>
                 Renew Subscription
               </Btn>
+              <Btn variant="outline" onClick={() => { setIsExpired(false); setStep("connect"); }} style={{ width: "100%", justifyContent: "center", padding: "10px 0", marginTop: 10 }}>
+                I have a voucher
+              </Btn>
             </div>
           )}
 
@@ -913,6 +988,7 @@ export default function CaptivePortal({ resellerId, notify, onExit }) {
               >
                 🚀 Start Browsing
               </Btn>
+              {error && <div style={{ color: T.danger, fontSize: 12.5, marginTop: 10 }}>{error}</div>}
 
               <div style={{ fontSize: 11, color: T.sub, marginTop: 12, opacity: 0.8 }}>
                 {routerReady ? "Connecting you now…" : "Hold on, almost there."}

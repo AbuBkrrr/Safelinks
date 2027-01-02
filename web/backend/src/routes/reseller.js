@@ -1,6 +1,9 @@
+import { sendEmail as sendContactEmail, contactEmail } from "../email.js";
 import { queueVoucherOnRouters, userPayload } from "../routerCommands.js";
 import { planDurationMs } from "../planDuration.js";
+import { platformPlanPrice } from "./planPrices.js";
 import { db, id, genCode } from "../db.js";
+import { newVoucherCode, newVoucherCodes } from "../growth.js";
 import { json } from "../http.js";
 import { authenticate, hashPassword } from "../auth.js";
 import { enqueueCommandForReseller, effectiveRouterStatus } from "./router.js";
@@ -8,7 +11,7 @@ import { rateLimitByKey } from "../rateLimit.js";
 import { saveUpload } from "../uploads.js";
 
 // Every handler below scopes its query by `resellerId` taken from the
-// verified JWT â€” never from a URL param or request body. That's the
+// verified JWT — never from a URL param or request body. That's the
 // actual RBAC boundary a demo UI can't enforce on its own: a reseller
 // literally cannot construct a request that reads another reseller's
 // row, because the WHERE clause never sees anything the client sent.
@@ -19,7 +22,7 @@ function requireReseller(req, res) {
 }
 
 // Kept in sync with CURRENCIES/LANGUAGES in frontend/src/ui.jsx and
-// frontend/src/i18n.js â€” validated server-side too since the portal
+// frontend/src/i18n.js — validated server-side too since the portal
 // info endpoint is public and a bad value here would break the
 // end-user Captive Portal, not just the reseller's own dashboard.
 const CURRENCIES = new Set(["USD", "NGN", "KES", "UGX", "GHS", "ZAR", "TZS", "XOF", "EUR", "GBP"]);
@@ -88,29 +91,118 @@ async function queueUnbindForVoucher(voucherId, resellerId) {
   } catch (_) {}
 }
 
+export function voucherGenFee() {
+  const v = Number(process.env.VOUCHER_GEN_FEE ?? 500);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/** Make a batch of printed vouchers and put them on the reseller's routers. */
+export async function generateVoucherBatch(resellerId, plan, count) {
+  const planId = plan.id;
+  const now = Date.now();
+  // Shelf life for unsold printed vouchers; the plan's own time starts at first login.
+  const expiresAt = now + 180 * 86400e3;
+  // In batches: each database trip can take ~200 ms, so one-by-one made
+  // 100 vouchers take minutes.
+  const codes = await newVoucherCodes(resellerId, count);
+  const vouchers = codes.map((username) => ({ id: id("v"), username, password: "", plan_id: planId, expires_at: expiresAt }));
+  const price = Number(plan.price) || 0;
+  for (let i = 0; i < vouchers.length; i += 100) {
+    const part = vouchers.slice(i, i + 100), args = [];
+    for (const v of part) args.push(v.id, resellerId, v.username, "", "Generated", planId, "active", now, expiresAt, price);
+    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,plan_id,status,created_at,expires_at,sale_price,starts_on_use) VALUES ${part.map(() => "(?,?,?,?,?,?,?,?,?,?,1)").join(",")}`).run(...args);
+  }
+  // Put them on the reseller's routers (unless printed cards are held).
+  const { allowedOnRouter } = await import("../fees.js");
+  if (vouchers.length && await allowedOnRouter(resellerId, { starts_on_use: 1, first_used_at: null })) {
+    const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
+    const rows = [];
+    for (const rt of routers) for (const v of vouchers) {
+      rows.push(id("cmd"), rt.router_id, "create_user", JSON.stringify(userPayload({ username: v.username, password: "", reseller_id: resellerId, expires_at: expiresAt, plan_id: planId, starts_on_use: 1 }, plan)), "pending", now);
+    }
+    for (let j = 0; j < rows.length; j += 600) {
+      const part = rows.slice(j, j + 600);
+      await db.prepare(`INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES ${Array.from({ length: part.length / 6 }, () => "(?,?,?,?,?,?)").join(",")}`).run(...part);
+    }
+  }
+  return vouchers;
+}
+
+/** Check a voucher-generation fee with Paystack and, once paid, make its
+ *  batch. Safe to call twice (return page and webhook): only one wins. */
+export async function fulfilVoucherGenFee(reference, resellerId = null) {
+  const row = await db.prepare("SELECT * FROM voucher_gen_fees WHERE reference = ?").get(reference);
+  if (!row || (resellerId && row.reseller_id !== resellerId)) return { error: "Payment not found", status: 404 };
+  if (row.status === "used") return batchOf(row);
+  const paystack = await import("../payments/paystack.js");
+  const v = await paystack.verifyPayment(reference);
+  if (!v.paid) return { error: "The payment hasn't gone through yet. If you were charged, wait a minute and refresh.", status: 402 };
+  if (Number(v.amountMajor) + 1e-9 < Number(row.amount)) return { error: "The amount paid was too small", status: 402 };
+  const now = Date.now();
+  const claim = await db.prepare("UPDATE voucher_gen_fees SET status = 'used', paid_at = ?, used_at = ? WHERE id = ? AND status <> 'used'").run(now, now, row.id);
+  if (claim.changes !== 1) return batchOf(await db.prepare("SELECT * FROM voucher_gen_fees WHERE id = ?").get(row.id));
+  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(row.plan_id, row.reseller_id);
+  if (!plan) return { error: "That plan was deleted. Contact support for a refund.", status: 409 };
+  const vouchers = await generateVoucherBatch(row.reseller_id, plan, Number(row.count));
+  await db.prepare("UPDATE voucher_gen_fees SET voucher_ids = ? WHERE id = ?").run(JSON.stringify(vouchers.map((v) => v.id)), row.id);
+  return { count: vouchers.length, vouchers };
+}
+
+/** The vouchers a paid fee already made (the other caller made them). */
+async function batchOf(row) {
+  let ids = [];
+  try { ids = JSON.parse(row.voucher_ids || "[]"); } catch (_) {}
+  if (!ids.length) return { generating: true }; // still being made: ask again shortly
+  const vouchers = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    vouchers.push(...await db.prepare(`SELECT id, username, password, plan_id, expires_at FROM vouchers WHERE id IN (${part.map(() => "?").join(",")})`).all(...part));
+  }
+  return { count: vouchers.length, vouchers };
+}
+
 export function registerResellerRoutes(router) {
   // --- Vouchers ---
+  // Generating a batch costs a flat fee (VOUCHER_GEN_FEE, default ₦500),
+  // paid online first. Without Paystack set up, there is no fee.
   router.post("/api/reseller/vouchers/generate", async (req, res, { body }) => {
   const resellerId = requireReseller(req, res); if (!resellerId) return;
-  const { count, planId } = body;
+  const { planId } = body;
+  const count = Math.floor(Number(body.count));
   if (!count || !planId) return json(res, 400, { error: "count and planId required" });
-  const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(planId);
+  if (count < 1 || count > 500) return json(res, 400, { error: "You can generate 1 to 500 vouchers at a time" });
+  const plan = await db.prepare("SELECT * FROM plans WHERE id = ? AND reseller_id = ?").get(planId, resellerId);
   if (!plan) return json(res, 404, { error: "Plan not found" });
-  const now = Date.now();
-  const expiresAt = now + planDurationMs(plan);
-  const vouchers = [];
-  for (let i = 0; i < count; i++) {
-    const username = `v-${Math.random().toString(36).substring(2, 6)}${Math.floor(1000 + Math.random() * 9000)}`;
-    const password = "";  // single-code vouchers (no password)
-    const vId = id("v");
-    await db.prepare(`INSERT INTO vouchers (id,reseller_id,username,password,name,email,phone,business,plan_id,status,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(vId, resellerId, username, password, "Generated", null, null, null, planId, "active", now, expiresAt);
-    
-    await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: expiresAt, plan_id: planId }, plan);
-    vouchers.push({ id: vId, username, password, plan_id: planId, expires_at: expiresAt });
+  const fee = voucherGenFee();
+  const paystack = await import("../payments/paystack.js");
+  if (!(fee > 0) || !paystack.isEnabled()) {
+    const vouchers = await generateVoucherBatch(resellerId, plan, count);
+    return json(res, 200, { count: vouchers.length, vouchers });
   }
-  json(res, 200, { count: vouchers.length, vouchers });
+  const r = await db.prepare("SELECT email FROM resellers WHERE id = ?").get(resellerId);
+  const now = Date.now();
+  const reference = "VGEN-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+  await db.prepare("INSERT INTO voucher_gen_fees (id,reseller_id,reference,amount,plan_id,count,status,created_at) VALUES (?,?,?,?,?,?,?,?)")
+    .run(id("vgf"), resellerId, reference, fee, planId, count, "pending", now);
+  try {
+    const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+    const init = await paystack.initiatePayment({ amountMajor: fee, currency: "NGN", email: r.email, reference,
+      callbackUrl: `${app}/?genpay=1`, metadata: { purpose: "voucher_generation", reseller_id: resellerId } });
+    json(res, 200, { needsPayment: true, amount: fee, reference, checkoutUrl: init.authorizationUrl });
+  } catch (e) {
+    await db.prepare("UPDATE voucher_gen_fees SET status = 'failed' WHERE reference = ?").run(reference);
+    json(res, 502, { error: e.message || "Could not start the payment" });
+  }
 });
+
+  // After paying: check the payment with Paystack, then make the batch
+  // (once: a reference can only be used one time).
+  router.post("/api/reseller/vouchers/generate/confirm", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const out = await fulfilVoucherGenFee(String(body?.reference || ""), resellerId);
+    if (out.error) return json(res, out.status || 400, { error: out.error });
+    json(res, 200, out);
+  });
 
 router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
@@ -126,13 +218,18 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.put("/api/reseller/vouchers/:id/status", async (req, res, { params, body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     if (!["active", "paused"].includes(body.status)) return json(res, 400, { error: "status must be active or paused" });
-    const voucher = await db.prepare("SELECT username FROM vouchers WHERE id = ? AND reseller_id = ?").get(params.id, resellerId);
+    const voucher = await db.prepare("SELECT username, status, expires_at FROM vouchers WHERE id = ? AND reseller_id = ?").get(params.id, resellerId);
     if (!voucher) return json(res, 404, { error: "Voucher not found" });
+    // Only a live login can be paused or resumed: an expired voucher or an
+    // unsold scratch card can't be switched on from here.
+    if (!["active", "paused"].includes(voucher.status)) return json(res, 409, { error: `This voucher is ${voucher.status} and can't be changed` });
+    if (body.status === "active" && Number(voucher.expires_at) < Date.now()) return json(res, 409, { error: "This voucher has expired" });
     await db.prepare("UPDATE vouchers SET status = ? WHERE id = ? AND reseller_id = ?").run(body.status, params.id, resellerId);
     if (body.status === "suspended" || body.status === "inactive") {
       await queueUnbindForVoucher(params.id, resellerId);
     }
-    await enqueueCommandForReseller(resellerId, body.status === "active" ? "enable_user" : "disable_user", { username: voucher.username });
+    { const { queueForReseller } = await import("../routerCommands.js");
+      await queueForReseller(resellerId, body.status === "active" ? "enable_user" : "disable_user", { username: voucher.username }); }
     json(res, 200, { ok: true });
   });
 
@@ -151,6 +248,43 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     } catch (e) {
       json(res, 500, { error: String(e.message || e) });
     }
+  });
+
+  // Delete many vouchers at once (tick boxes on the Vouchers tab).
+  // body: { ids: [voucherId, ...] } (up to 2000)
+  router.post("/api/reseller/vouchers/bulk-delete", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const ids = [...new Set((Array.isArray(body?.ids) ? body.ids : []).map(String))].slice(0, 2000);
+    if (!ids.length) return json(res, 400, { error: "Select at least one voucher" });
+    let deleted = 0;
+    const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      const ph = chunk.map(() => "?").join(",");
+      const rows = await db.prepare(`SELECT id, username FROM vouchers WHERE reseller_id = ? AND id IN (${ph})`).all(resellerId, ...chunk);
+      if (!rows.length) continue;
+      const vids = rows.map((r) => r.id), vph = vids.map(() => "?").join(",");
+      await db.prepare(`DELETE FROM sessions WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM client_devices WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM delivery_logs WHERE voucher_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM payments WHERE user_type = 'voucher' AND user_id IN (${vph})`).run(...vids);
+      await db.prepare(`DELETE FROM vouchers WHERE reseller_id = ? AND id IN (${vph})`).run(resellerId, ...vids);
+      deleted += rows.length;
+      if (!routers.length) continue;
+      // Logins not yet on the router are simply cancelled; the rest are removed.
+      const rph = routers.map(() => "?").join(",");
+      for (const r of rows) {
+        await db.prepare(`UPDATE router_commands SET status = 'dropped' WHERE status = 'pending' AND type = 'create_user' AND router_id IN (${rph}) AND payload LIKE ?`)
+          .run(...routers.map((x) => x.router_id), `%"username":"${r.username}"%`);
+      }
+      const now = Date.now(), args = [];
+      for (const rt of routers) for (const r of rows) args.push(id("cmd"), rt.router_id, "delete_user", JSON.stringify({ username: r.username, sync: 1 }), "pending", now);
+      for (let j = 0; j < args.length; j += 600) {
+        const part = args.slice(j, j + 600);
+        await db.prepare(`INSERT INTO router_commands (id,router_id,type,payload,status,created_at) VALUES ${Array.from({ length: part.length / 6 }, () => "(?,?,?,?,?,?)").join(",")}`).run(...part);
+      }
+    }
+    json(res, 200, { ok: true, deleted });
   });
 
   // --- Active sessions ---
@@ -210,9 +344,10 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const routers = [];
     for (const r of rows) {
       const pending = await db.prepare("SELECT COUNT(*) AS n FROM router_commands WHERE router_id = ? AND status = 'pending'").get(r.router_id);
+      const { api_key, api_key_hash, admin_pass, ...safe } = r; // router secrets stay with SafeLinks
       routers.push({
-        ...r,
-        status: effectiveRouterStatus(r.last_check_in), // recomputed, not just the stored value â€” see router.js
+        ...safe,
+        status: effectiveRouterStatus(r.last_check_in), // recomputed, not just the stored value — see router.js
         pendingCommands: Number(pending.n),
       });
     }
@@ -220,7 +355,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   });
 
   // Called by the installer app at the end of the 8-step wizard (Agent
-  // Registration step). Generates the router's polling API key â€” shown
+  // Registration step). Generates the router's polling API key — shown
   // ONCE here in plaintext, then only ever stored hashed. The installer
   // burns it into the router's scheduler script so it can check in.
   //
@@ -233,31 +368,40 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   // The installer wizard calls this, shows the code to whoever's at
   // the router, and polls GET .../:code until the router itself has
   // called POST /api/agent/register with it. Nobody types in the
-  // router's model/firmware/IP â€” the router reports those itself.
+  // router's model/firmware/IP — the router reports those itself.
   // POST /api/reseller/pairing-codes
   // body (all optional): { ssid, wifiPassword, wanMode: dhcp|pppoe, wanUser, wanPass, wanInterface, adminMac }
   // Returns the code and the ONE command that sets up any MikroTik with it.
   router.post("/api/reseller/pairing-codes", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const b = body || {};
-    if (b.wifiPassword && String(b.wifiPassword).length < 8) return json(res, 400, { error: "WiFi password must be at least 8 characters (or empty for an open network)" });
     const r = await db.prepare("SELECT ssid, company_name FROM resellers WHERE id = ?").get(resellerId);
     const config = {
-      ssid: String(b.ssid || r?.ssid || r?.company_name || "SafeLinks-WiFi").slice(0, 32),
-      wifiPassword: String(b.wifiPassword || "").slice(0, 63),
+      // A browser's saved router login can land in the WiFi name box
+      // ("admin"); never name a customer network that.
+      ssid: String((b.ssid && !/^(admin|root|user)$/i.test(String(b.ssid).trim()) ? b.ssid : "") || r?.ssid || r?.company_name || "SafeLinks-WiFi").slice(0, 32),
+      wifiPassword: "", // hotspot WiFi is always open; never store what an old app typed
       wanMode: b.wanMode === "pppoe" ? "pppoe" : "dhcp",
       wanUser: String(b.wanUser || "").slice(0, 64), wanPass: String(b.wanPass || "").slice(0, 64),
-      wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "ether1",
+      wanInterface: /^[A-Za-z0-9-]{2,20}$/.test(String(b.wanInterface || "")) ? b.wanInterface : "auto",
       adminMac: /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i.test(String(b.adminMac || "")) ? String(b.adminMac).toUpperCase() : "",
     };
+    if (b.reset === true) config.reset = true;
+    // The WiFi name the reseller typed is the one customers see on the portal too.
+    if (b.ssid) await db.prepare("UPDATE resellers SET ssid = ? WHERE id = ?").run(config.ssid, resellerId);
     const now = Date.now();
     const code = genCode(6).toUpperCase();
     const ttl = 60 * 60000;
     await db.prepare("INSERT INTO pairing_codes (id,reseller_id,code,status,expires_at,created_at,config) VALUES (?,?,?,?,?,?,?)")
       .run(id("pc"), resellerId, code, "pending", now + ttl, now, JSON.stringify(config));
-    const { apiBase, setupCommand } = await import("./setup.js");
+    const { apiBase, setupCommand, openwrtCommand } = await import("./setup.js");
     const api = apiBase(req);
-    json(res, 201, { code, expiresAt: now + ttl, ssid: config.ssid, setupUrl: `${api}/api/setup/${code}.rsc`, command: setupCommand(api, code) });
+    json(res, 201, {
+      code, expiresAt: now + ttl, ssid: config.ssid,
+      setupUrl: `${api}/api/setup/${code}.rsc`, command: setupCommand(api, code),
+      // OpenWrt / GL.iNet: same code, shell version of the setup.
+      openwrtUrl: `${api}/api/setup/${code}.sh`, openwrtCommand: openwrtCommand(api, code),
+    });
   });
 
   router.get("/api/reseller/pairing-codes/:code", async (req, res, { params }) => {
@@ -268,7 +412,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       return json(res, 200, { status: "expired" });
     }
     if (pc.status === "used") {
-      const rt = await db.prepare("SELECT router_id, model, firmware FROM routers WHERE router_id = ?").get(pc.router_id);
+      const rt = await db.prepare("SELECT router_id, model, firmware, platform FROM routers WHERE router_id = ?").get(pc.router_id);
       return json(res, 200, { status: "used", router: rt });
     }
     json(res, 200, { status: "pending", expiresAt: pc.expires_at });
@@ -276,6 +420,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
   router.post("/api/reseller/routers", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
+    // Handing router credentials to a reseller lets a self-configured router
+    // skip SafeLinks' control. Routers are only added by the SafeLinks setup.
+    if (process.env.ALLOW_MANUAL_ROUTERS !== "1") return json(res, 410, { error: "Add routers with the SafeLinks Setup app (Routers page)." });
     const { model, firmware, ssid, ip, location } = body;
     const now = Date.now();
     const routerId = `RTR-${resellerId.slice(-4).toUpperCase()}-${genCode(3)}`;
@@ -288,7 +435,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "install", "New reseller installation",
-        `${reseller.company_name} completed a zero-touch installation (${routerId}) â€” now online.`, now, 0, "installs");
+        `${reseller.company_name} completed a zero-touch installation (${routerId}) — now online.`, now, 0, "installs");
 
     // Sync every currently-active voucher onto the freshly provisioned
     // router so it's not starting from an empty user list.
@@ -299,12 +446,12 @@ router.get("/api/reseller/vouchers", async (req, res) => {
         .run(id("cmd"), routerId, "create_user", JSON.stringify(userPayload(v, plan)), "pending", now);
     }
 
-    // apiKey is returned ONLY in this response â€” the server never
+    // apiKey is returned ONLY in this response — the server never
     // stores or returns the plaintext again after this.
     json(res, 201, { routerId, apiKey, status: "online", syncedVouchers: activeVouchers.length });
   });
 
-  // Recent command history across all of this reseller's routers â€” an
+  // Recent command history across all of this reseller's routers — an
   // audit trail of what's been pushed and whether the router ack'd it.
   router.get("/api/reseller/commands", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
@@ -453,8 +600,24 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     // Verify voucher belongs to this reseller if provided
     let voucher = null;
     if (voucherId) {
-      voucher = await db.prepare("SELECT id, reseller_id, expires_at FROM vouchers WHERE id = ? AND reseller_id = ?").get(voucherId, resellerId);
+      voucher = await db.prepare("SELECT v.*, p.device_limit, p.price AS plan_price FROM vouchers v LEFT JOIN plans p ON p.id = v.plan_id WHERE v.id = ? AND v.reseller_id = ?").get(voucherId, resellerId);
       if (!voucher) return json(res, 404, { error: "voucher not found for this reseller" });
+      if (voucher.status !== "active" || Number(voucher.expires_at) < Date.now()) return json(res, 409, { error: "That voucher isn't active" });
+      const bound = await db.prepare("SELECT COUNT(*) AS n FROM client_devices WHERE voucher_id = ? AND status = 'active'").get(voucherId);
+      const limit = Number(voucher.device_limit) > 0 ? Number(voucher.device_limit) : 1;
+      if (Number(bound.n) >= limit) return json(res, 409, { error: `That voucher allows ${limit} device${limit === 1 ? "" : "s"}` });
+      // A printed voucher used this way counts as sold now.
+      if (Number(voucher.starts_on_use) === 1 && !voucher.first_used_at) {
+        const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(voucher.plan_id);
+        const { planDurationMs } = await import("../planDuration.js");
+        const exp = Date.now() + planDurationMs(plan);
+        const c = await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE id = ? AND first_used_at IS NULL").run(Date.now(), exp, voucherId);
+        if (c.changes === 1) {
+          voucher.expires_at = exp;
+          const { recordFee } = await import("../fees.js");
+          await recordFee(resellerId, { source: "voucher", ref: voucherId, saleAmount: voucher.sale_price ?? voucher.plan_price, collected: false, durationMs: planDurationMs(plan) });
+        }
+      }
     }
 
     const now = Date.now();
@@ -479,12 +642,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     // Queue bind_mac if we have a voucher (activates immediately)
     if (voucher) {
       const isoExpiry = new Date(Number(voucher.expires_at)).toISOString().slice(0, 19);
-      const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
-      for (const r of routers) {
-        await db.prepare(
-          "INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES (?,?,?,?,?,?)"
-        ).run(id("cmd"), r.router_id, "bind_mac", JSON.stringify({ username: mac, password: isoExpiry, bandwidthMbps: bandwidth }), "pending", now);
-      }
+      const { queueForReseller } = await import("../routerCommands.js");
+      await queueForReseller(resellerId, "bind_mac", { username: mac, password: isoExpiry, bandwidthMbps: bandwidth });
     }
     return json(res, 201, { id: deviceId, mac, label, priority, deviceType, voucherId, bandwidthMbps: bandwidth });
   });
@@ -515,12 +674,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       const v = await db.prepare("SELECT expires_at FROM vouchers WHERE id = ?").get(existing.voucher_id);
       if (v) {
         const isoExpiry = new Date(Number(v.expires_at)).toISOString().slice(0, 19);
-        const routers = await db.prepare("SELECT router_id FROM routers WHERE reseller_id = ?").all(resellerId);
-        const now = Date.now();
-        for (const r of routers) {
-          await db.prepare(
-            "INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES (?,?,?,?,?,?)"
-          ).run(id("cmd"), r.router_id, "bind_mac", JSON.stringify({ username: mac, password: isoExpiry, bandwidthMbps: bandwidth }), "pending", now);
+        if (Number(v.expires_at) > Date.now()) {
+          const { queueForReseller } = await import("../routerCommands.js");
+          await queueForReseller(resellerId, "bind_mac", { username: mac, password: isoExpiry, bandwidthMbps: bandwidth });
         }
       }
     }
@@ -551,7 +707,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.get("/api/reseller/portal-settings", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     // bank_name/bank_account_name/bank_account_number/ussd_code are the
-    // RESELLER'S OWN account â€” where their end-users' bank-transfer
+    // RESELLER'S OWN account — where their end-users' bank-transfer
     // voucher payments land (see routes/portal.js GET /:resellerId,
     // which surfaces these same four fields to the Captive Portal).
     // Not to be confused with platform-bank-info above, which is the
@@ -623,7 +779,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
     if (body.decision === "confirmed") {
       const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(pending.plan_id);
-      const username = `${pending.name.split(" ")[0].toLowerCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const username = await newVoucherCode(resellerId);
       const password = genCode(8);
       const voucherId = id("v");
       const voucherExpiresAt = now + planDurationMs(plan);
@@ -638,6 +794,9 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       // only device this voucher belongs to. (Previously, without a MAC, it
       // unlocked whichever device last used the WiFi.)
       if (pending.client_mac) await db.prepare("UPDATE vouchers SET client_mac = ? WHERE id = ?").run(pending.client_mac, voucherId);
+      // Paid to the reseller directly: SafeLinks' share (pay-as-you-go) is owed.
+      { const { recordFee } = await import("../fees.js");
+        await recordFee(resellerId, { source: "manual", ref: voucherId, saleAmount: Math.max(Number(pending.amount) || 0, Number(plan?.price) || 0), collected: false, durationMs: planDurationMs(plan) }); }
       await queueVoucherOnRouters({ username, password, reseller_id: resellerId, expires_at: voucherExpiresAt, plan_id: pending.plan_id }, plan);
       return json(res, 200, { ok: true, voucher: { username, password } });
     }
@@ -686,10 +845,15 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     return json(res, 200, { ok: true });
   });
 
-  // --- Platform plan catalog (read-only â€” what Super Admin charges) ---
+  // --- Platform plan catalog (read-only — what Super Admin charges) ---
   router.get("/api/reseller/platform-plans", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
-    const plans = await db.prepare("SELECT * FROM platform_plans").all();
+    const plans = await db.prepare("SELECT * FROM platform_plans ORDER BY id").all();
+    // Same price and device limit Super Admin sees and sets.
+    await Promise.all(plans.map(async (p) => {
+      p.price = (await platformPlanPrice(p)).price;
+      p.max_devices_per_client = p.max_devices ?? p.max_devices_per_client;
+    }));
     json(res, 200, { plans });
   });
 
@@ -709,7 +873,8 @@ router.get("/api/reseller/vouchers", async (req, res) => {
       JOIN vouchers v ON v.id = pay.user_id AND pay.user_type = 'voucher'
       WHERE v.reseller_id = ? ORDER BY pay.time DESC
     `).all(resellerId);
-    json(res, 200, { monthlyRevenue: revenue, licenseFee: platformPlan.price, netProfit: revenue - platformPlan.price, payments });
+    const licenseFee = (await platformPlanPrice(platformPlan)).price;
+    json(res, 200, { monthlyRevenue: revenue, licenseFee, netProfit: revenue - licenseFee, payments });
   });
 
   // --- Platform bank info (where to send the license fee transfer) ---
@@ -725,10 +890,11 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const r = await db.prepare("SELECT license_key, status, subscription_plan, subscription_expiry FROM resellers WHERE id = ?").get(resellerId);
     const pending = await db.prepare("SELECT * FROM license_payment_requests WHERE reseller_id = ? AND status = 'pending' ORDER BY time DESC LIMIT 1").get(resellerId);
-    json(res, 200, { ...r, pendingPayment: pending || null });
+    const billing = await (await import("../fees.js")).resellerBilling(resellerId);
+    json(res, 200, { ...r, billing, pendingPayment: pending || null });
   });
 
-  // No payment gateway â€” the reseller transfers the license fee straight
+  // No payment gateway — the reseller transfers the license fee straight
   // to the Super Admin's bank account (see /platform-bank-info above)
   // and submits the receipt reference here. The license stays on its
   // current plan/expiry until Super Admin confirms it (see
@@ -736,7 +902,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.post("/api/reseller/license/renew", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const { planId, method, reference, receiptUrl } = body;
-    if (!reference) return json(res, 400, { error: "reference is required â€” this is a manual transfer, not a gateway payment" });
+    if (!reference) return json(res, 400, { error: "reference is required — this is a manual transfer, not a gateway payment" });
     const plan = await db.prepare("SELECT * FROM platform_plans WHERE id = ?").get(planId);
     if (!plan) return json(res, 404, { error: "Platform plan not found" });
 
@@ -746,17 +912,93 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const now = Date.now();
     const reqId = id("lp");
     await db.prepare("INSERT INTO license_payment_requests (id,reseller_id,plan_id,amount,method,reference,status,time,receipt_url) VALUES (?,?,?,?,?,?,?,?,?)")
-      .run(reqId, resellerId, planId, plan.price, method || "Bank Transfer", reference, "pending", now, receiptUrl || null);
+      .run(reqId, resellerId, planId, (await platformPlanPrice(plan)).price, method || "Bank Transfer", reference, "pending", now, receiptUrl || null);
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     const settings = await db.prepare("SELECT platform_currency FROM integration_settings WHERE id = 'singleton'").get();
     const platformCurrency = settings?.platform_currency || "USD";
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "License payment confirmation needed",
-        `${reseller.company_name} submitted a transfer for the ${plan.name} plan (${plan.price} ${platformCurrency}) â€” ref: ${reference}.`, now, 0, "license");
+        `${reseller.company_name} submitted a transfer for the ${plan.name} plan (${(await platformPlanPrice(plan)).price} ${platformCurrency}) — ref: ${reference}.`, now, 0, "license");
     json(res, 202, { ok: true, status: "pending", requestId: reqId });
   });
 
-  // POST /api/reseller/upload-receipt â€” a reseller attaches a photo of
+  // --- Pay-as-you-go platform plans -------------------------------------
+  // Choosing a percentage plan costs nothing upfront: it is active at once
+  // and SafeLinks takes its % of each sale (see fees.js).
+  router.post("/api/reseller/license/pay-as-you-go", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const plan = await db.prepare("SELECT * FROM platform_plans WHERE id = ?").get(body?.planId);
+    if (!plan || !["percent", "both"].includes(plan.billing_type) || !(Number(plan.fee_pct) > 0)) return json(res, 400, { error: "That plan has no pay-as-you-go option" });
+    const r = await db.prepare("SELECT status, company_name FROM resellers WHERE id = ?").get(resellerId);
+    const { feeSummary } = await import("../fees.js");
+    const s = await feeSummary(resellerId);
+    if (r.status === "suspended" && s.owed > 0) return json(res, 409, { error: "Please pay your outstanding fees first" });
+    const now = Date.now();
+    const forever = now + 100 * 365 * 86400000; // no renewal date: billed per sale
+    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'percent' WHERE id = ?").run(plan.id, forever, resellerId);
+    await (await import("../fees.js")).syncSubaccountSplit(resellerId);
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), "super_admin", "payment", "Reseller chose pay-as-you-go", `${r.company_name} is now on ${plan.name} (${plan.fee_pct}% of sales).`, now, 0, "resellers");
+    json(res, 200, { ok: true, plan: plan.name, feePct: Number(plan.fee_pct) });
+  });
+
+  router.get("/api/reseller/fees", async (req, res) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const { feeSummary } = await import("../fees.js");
+    const recent = await db.prepare("SELECT source, sale_amount, fee_pct, fee_amount, currency, status, created_at FROM platform_fees WHERE reseller_id = ? ORDER BY created_at DESC LIMIT 50").all(resellerId);
+    const pending = await db.prepare("SELECT id, amount, reference, time FROM license_payment_requests WHERE reseller_id = ? AND kind = 'fees' AND status = 'pending' ORDER BY time DESC LIMIT 1").get(resellerId);
+    json(res, 200, { ...(await feeSummary(resellerId)), recent, pendingPayment: pending || null });
+  });
+
+  // Pay owed fees online (card / transfer via Paystack): unlocks at once.
+  router.post("/api/reseller/fees/pay-online", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const paystack = await import("../payments/paystack.js");
+    if (!paystack.isEnabled()) return json(res, 400, { error: "Online payment is not available. Pay by bank transfer." });
+    const r = await db.prepare("SELECT company_name, email FROM resellers WHERE id = ?").get(resellerId);
+    const now = Date.now();
+    const owed = await db.prepare("SELECT COALESCE(SUM(fee_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL AND created_at <= ?").get(resellerId, now);
+    const amount = Math.round(Number(owed.t) * 100) / 100;
+    if (!(amount >= 1)) return json(res, 400, { error: "You have no fees to pay" });
+    const reference = "FEE-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+    await db.prepare(`INSERT INTO payments (id,user_type,user_id,reseller_id,amount,method,status,reference,currency,customer_email,time,note,purpose_kind)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id("p"), "reseller", resellerId, resellerId, amount, "online:paystack", "pending", reference, "NGN", r.email, now, "Pay-as-you-go fees", "fees");
+    try {
+      const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+      const init = await paystack.initiatePayment({ amountMajor: amount, currency: "NGN", email: r.email, reference,
+        callbackUrl: `${app}/payment-callback`, metadata: { purpose: "fees", reseller_id: resellerId } });
+      json(res, 200, { ok: true, amount, reference, checkoutUrl: init.authorizationUrl });
+    } catch (e) {
+      await db.prepare("UPDATE payments SET status = 'failed' WHERE reference = ?").run(reference);
+      json(res, 502, { error: e.message || "Could not start the payment" });
+    }
+  });
+
+  // Owed fees are paid by bank transfer, confirmed by Super Admin like a
+  // licence payment.
+  router.post("/api/reseller/fees/pay", async (req, res, { body }) => {
+    const resellerId = requireReseller(req, res); if (!resellerId) return;
+    const reference = String(body?.reference || "").trim();
+    if (!reference) return json(res, 400, { error: "Enter the transfer reference" });
+    const existing = await db.prepare("SELECT id FROM license_payment_requests WHERE reseller_id = ? AND status = 'pending'").get(resellerId);
+    if (existing) return json(res, 409, { error: "A payment is already waiting for confirmation" });
+    const r = await db.prepare("SELECT company_name, subscription_plan FROM resellers WHERE id = ?").get(resellerId);
+    const owed = await db.prepare("SELECT COALESCE(SUM(fee_amount),0) AS t FROM platform_fees WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").get(resellerId);
+    // (Submitting a transfer reference unlocks the dashboard while Super Admin
+    // checks it; a rejected reference locks it again.)
+    const amount = Math.round(Number(owed.t) * 100) / 100;
+    if (!(amount > 0)) return json(res, 400, { error: "You have no fees to pay" });
+    const now = Date.now(), reqId = id("lp");
+    await db.prepare("INSERT INTO license_payment_requests (id,reseller_id,plan_id,amount,method,reference,status,time,receipt_url,kind) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(reqId, resellerId, r.subscription_plan, amount, body?.method || "Bank Transfer", reference, "pending", now, body?.receiptUrl || null, "fees");
+    await db.prepare("UPDATE platform_fees SET payment_request_id = ? WHERE reseller_id = ? AND status = 'owed' AND payment_request_id IS NULL").run(reqId, resellerId);
+    { const { resumeServiceIfClear } = await import("../fees.js"); await resumeServiceIfClear(resellerId); }
+    await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
+      .run(id("n"), "super_admin", "payment", "Fee payment confirmation needed", `${r.company_name} paid ${amount} in pay-as-you-go fees - ref: ${reference}.`, now, 0, "license");
+    json(res, 202, { ok: true, amount, requestId: reqId });
+  });
+
+  // POST /api/reseller/upload-receipt — a reseller attaches a photo of
   // their own bank transfer receipt (or a PDF) for a license renewal.
   // Returns a URL to include as `receiptUrl` in POST /license/renew
   // above. Mirrors the public portal.js upload-receipt endpoint, just
@@ -773,13 +1015,13 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     }
   });
 
-  // Instant, self-serve activation â€” the counterpart to Super Admin's
+  // Instant, self-serve activation — the counterpart to Super Admin's
   // /api/admin/product-keys/generate. No pending state, no waiting on
   // anyone: Super Admin already vetted the payment before ever
   // generating the key, so redeeming one here activates immediately.
   // Same 30/60/90-day-style expiry convention as a confirmed license
   // payment (routes/superAdmin.js PUT /api/admin/license-payments/:id)
-  // â€” it SETS subscription_expiry to now+duration, it does not stack
+  // — it SETS subscription_expiry to now+duration, it does not stack
   // on top of remaining time, so redeeming early "wastes" the
   // remainder of a still-active license the same way renewing early
   // already does elsewhere in this app.
@@ -787,7 +1029,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     const raw = (body.key || "").trim().toUpperCase();
     if (!raw) return json(res, 400, { error: "Enter a product key" });
-    // Accept with or without dashes â€” someone reading a code off a
+    // Accept with or without dashes — someone reading a code off a
     // printed card or over the phone will not reliably reproduce
     // punctuation.
     const normalized = raw.replace(/[^A-Z0-9]/g, "");
@@ -796,7 +1038,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     if (await rateLimitByKey(res, `redeem-key:${resellerId}`, { max: 10, windowMs: 60 * 60000 })) return;
 
     const keyRow = await db.prepare("SELECT * FROM product_keys WHERE key_code = ?").get(grouped);
-    if (!keyRow) return json(res, 404, { error: "That key wasn't found â€” check it and try again" });
+    if (!keyRow) return json(res, 404, { error: "That key wasn't found — check it and try again" });
     if (keyRow.status === "used") return json(res, 409, { error: "That key has already been used" });
     if (keyRow.status === "revoked") return json(res, 409, { error: "That key has been revoked and can't be used" });
 
@@ -806,11 +1048,12 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
     await db.prepare("UPDATE product_keys SET status = 'used', used_by_reseller_id = ?, used_at = ? WHERE id = ?")
       .run(resellerId, now, keyRow.id);
-    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ? WHERE id = ?")
+    await db.prepare("UPDATE resellers SET status = 'active', subscription_plan = ?, subscription_expiry = ?, billing_choice = 'fixed' WHERE id = ?")
       .run(keyRow.plan_id, newExpiry, resellerId);
+    (await import("../fees.js")).syncSubaccountSplit(resellerId).catch(() => {});
     const reseller = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
     await db.prepare("INSERT INTO payments (id,user_type,user_id,amount,method,status,time,note) VALUES (?,?,?,?,?,?,?,?)")
-      .run(id("pay"), "reseller", resellerId, plan?.price ?? 0, "Product Key", "completed", now, `Key activation (${keyRow.batch_label || "no batch"})`);
+      .run(id("pay"), "reseller", resellerId, (await platformPlanPrice(plan)).price, "Product Key", "completed", now, `Key activation (${keyRow.batch_label || "no batch"})`);
     await db.prepare("INSERT INTO notifications (id,scope,type,title,message,time,read,action_tab) VALUES (?,?,?,?,?,?,?,?)")
       .run(id("n"), "super_admin", "payment", "License activated via product key",
         `${reseller.company_name} activated the ${plan?.name || "plan"} using a product key from batch "${keyRow.batch_label || "unlabeled"}".`, now, 0, "resellers");
@@ -821,7 +1064,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   // --- Referrals: a reseller invites a prospective marketer/reseller by
   // email/phone; if that person signs up using this reseller's own
   // referral_code, the invite (matched by email) flips to 'signed_up'
-  // â€” see routes/auth.js signup. Nothing pays out from here: bonus
+  // — see routes/auth.js signup. Nothing pays out from here: bonus
   // status only moves to 'bonus_paid' when Super Admin marks it so
   // (routes/superAdmin.js), same manual-payment pattern as every other
   // payout in this system.
@@ -858,14 +1101,14 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   router.post("/api/reseller/referrals", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     // Logged-in and JWT-authenticated already, but a compromised token
-    // or a runaway client script could still hammer this â€” cap it well
+    // or a runaway client script could still hammer this — cap it well
     // above any legitimate marketer's real usage.
     if (await rateLimitByKey(res, `referral-invite:${resellerId}`, { max: 20, windowMs: 60 * 60000 })) return;
     const { name, email, phone } = body;
     if (!email && !phone) return json(res, 400, { error: "Give at least an email or phone number to invite" });
     if (email) {
       const dupe = await db.prepare("SELECT id FROM referrals WHERE referrer_reseller_id = ? AND status = 'invited' AND lower(email) = lower(?)").get(resellerId, email);
-      if (dupe) return json(res, 409, { error: "You've already invited that email and it's still pending â€” no need to add it again" });
+      if (dupe) return json(res, 409, { error: "You've already invited that email and it's still pending — no need to add it again" });
     }
     const settings = await db.prepare("SELECT referral_bonus_amount FROM integration_settings WHERE id = 'singleton'").get();
     const bonusAmount = Number(settings?.referral_bonus_amount ?? 10);
@@ -878,7 +1121,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
 
   router.delete("/api/reseller/referrals/:id", async (req, res, { params }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
-    // Only an un-converted invite can be withdrawn â€” once someone has
+    // Only an un-converted invite can be withdrawn — once someone has
     // actually signed up against it, it's a real record of a bonus
     // owed and shouldn't quietly disappear from either side's view.
     const result = await db.prepare("DELETE FROM referrals WHERE id = ? AND referrer_reseller_id = ? AND status = 'invited'").run(params.id, resellerId);
@@ -904,11 +1147,11 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   // 'reseller' = this reseller messaging Super Admin (below), vs
   // 'portal' = one of this reseller's own end-users messaging them via
   // the Captive Portal (see /api/portal/:resellerId/support). Filtering
-  // is required â€” without it a reseller's "message Super Admin" inbox
+  // is required — without it a reseller's "message Super Admin" inbox
   // would be polluted with their own customers' tickets, and vice versa.
   //
   // Every ticket list below attaches its full message thread. Sending a
-  // message (POST .../messages) NEVER changes status â€” that was the bug
+  // message (POST .../messages) NEVER changes status — that was the bug
   // this replaces: a reply used to also resolve the ticket in one step,
   // making a real back-and-forth impossible. Status now only changes via
   // the dedicated PUT .../status endpoints.
@@ -936,11 +1179,14 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     await db.prepare("INSERT INTO support_tickets (id,reseller_id,subject,message,status,time,source,attachment_url) VALUES (?,?,?,?,?,?,?,?)")
       .run(ticketId, resellerId, subject, message, "open", Date.now(), "reseller", attachmentUrl || null);
     json(res, 201, { id: ticketId });
+    const who = await db.prepare("SELECT company_name, email, phone FROM resellers WHERE id = ?").get(resellerId).catch(() => null);
+    sendContactEmail({ to: contactEmail(), noFallback: true, subject: `Support: ${String(subject).slice(0, 100)} (${who?.company_name || resellerId})`,
+      text: `${message}\n\nFrom: ${who?.company_name || resellerId}${who?.email ? " · " + who.email : ""}${who?.phone ? " · " + who.phone : ""}\nReply in Super Admin > Support.` }).catch(() => {});
   });
 
   router.post("/api/reseller/support/:id/messages", async (req, res, { params, body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
-    // A message needs text OR an attachment, not both â€” a voice note
+    // A message needs text OR an attachment, not both — a voice note
     // recorded and sent on its own (no typed text) is a valid reply.
     if (!body.message && !body.attachmentUrl) return json(res, 400, { error: "Enter a message or attach a file/voice note" });
     const ticket = await db.prepare("SELECT id FROM support_tickets WHERE id = ? AND reseller_id = ? AND source = 'reseller'").get(params.id, resellerId);
@@ -959,10 +1205,10 @@ router.get("/api/reseller/vouchers", async (req, res) => {
     json(res, 200, { ok: true });
   });
 
-  // POST /api/reseller/support/upload â€” a photo, PDF, or voice note to
+  // POST /api/reseller/support/upload — a photo, PDF, or voice note to
   // attach to a support ticket/message, on either the reseller<->Super
   // Admin thread or the reseller<->customer thread below (same upload,
-  // just re-used for both â€” pass the returned url as `attachmentUrl`).
+  // just re-used for both — pass the returned url as `attachmentUrl`).
   router.post("/api/reseller/support/upload", async (req, res, { body }) => {
     const resellerId = requireReseller(req, res); if (!resellerId) return;
     if (await rateLimitByKey(res, `support-upload:${resellerId}`, { max: 30, windowMs: 60 * 60000 })) return;
@@ -975,7 +1221,7 @@ router.get("/api/reseller/vouchers", async (req, res) => {
   });
 
   // End-user (Captive Portal) tickets addressed to THIS reseller. No
-  // automated email exists in this app â€” a reply here is just a note
+  // automated email exists in this app — a reply here is just a note
   // the reseller writes for their own records; they reach the customer
   // directly using customer_email/customer_phone shown alongside it.
   router.get("/api/reseller/customer-support", async (req, res) => {

@@ -1,3 +1,4 @@
+import { resellerFeePct, feeOf, recordFee, syncSubaccountSplit } from "../fees.js";
 import { db, id } from "../db.js";
 import { json } from "../http.js";
 import { rateLimitByIp } from "../rateLimit.js";
@@ -67,11 +68,28 @@ async function prepareCheckout(resellerId, b, method) {
   return out;
 }
 
+// After paying, send the customer back to their WiFi page (with the router's
+// login link and the page they were opening), so the portal can sign the
+// device in. Only our own portal URLs are accepted.
+function portalReturnUrl(returnUrl, resellerId) {
+  const app = (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
+  try {
+    const u = new URL(String(returnUrl || ""));
+    const a = new URL(app);
+    const sameHost = u.host === a.host || u.host.replace(/^www\./, "") === a.host.replace(/^www\./, "");
+    if (sameHost && u.pathname.startsWith(`/portal/${resellerId}`)) {
+      u.searchParams.set("paid", "1");
+      return u.toString();
+    }
+  } catch (_) {}
+  return `${app}/payment-callback`;
+}
+
 export function registerPortalRoutes(router) {
-  // GET /api/portal/:resellerId/info â€” branding + where to pay
+  // GET /api/portal/:resellerId/info — branding + where to pay
   router.get("/api/portal/:resellerId/info", async (req, res, { params }) => {
     const r = await db.prepare(`
-      SELECT company_name, ssid, portal_title, color, currency, language, bank_name, bank_account_name, bank_account_number, ussd_code,
+      SELECT company_name, ssid, portal_title, color, currency, language, bank_name, bank_account_name, bank_account_number, ussd_code, paystack_subaccount,
              contact_email, contact_whatsapp,
              logo_url, favicon_url, welcome_message, support_phone, terms_url, privacy_url, background_image_url,
              trial_enabled, trial_minutes, happy_hour_start, happy_hour_end, happy_hour_pct, referral_reward_minutes
@@ -95,8 +113,9 @@ export function registerPortalRoutes(router) {
       privacy_url: r.privacy_url, privacyUrl: r.privacy_url,
       background_image_url: r.background_image_url, backgroundImageUrl: r.background_image_url,
       // Instant (gateway) payments available to this portal.
-      gateways: listEnabledProviders(),
-      instantTransfer: paystack.isEnabled() && String(r.currency || "NGN").toUpperCase() === "NGN",
+      // With Paystack on, online payment needs the reseller's own subaccount.
+      gateways: paystack.isEnabled() && !r.paystack_subaccount ? [] : listEnabledProviders(),
+      instantTransfer: paystack.isEnabled() && !!r.paystack_subaccount && String(r.currency || "NGN").toUpperCase() === "NGN",
       serviceAvailable: (await resellerStanding(params.resellerId)).ok,
       trialMinutes: Number(r.trial_enabled) ? Number(r.trial_minutes || 0) : 0,
       happyHour: Number(r.happy_hour_pct) > 0 && r.happy_hour_start != null ? { start: r.happy_hour_start, end: r.happy_hour_end, pct: Number(r.happy_hour_pct) } : null,
@@ -124,7 +143,9 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       ).get(sess && sess.username ? sess.username : "", mac, rid);
       if (v) {
         const now = Date.now();
-        const expired = v.expires_at && Number(v.expires_at) < now;
+        // Under a minute left counts as ended: the router cuts on its own
+        // clock, so the customer can reach this page a few seconds early.
+        const expired = v.expires_at && Number(v.expires_at) - now < 60_000;
         if (v.status === "suspended") status = "suspended";
         else if (expired) status = "expired";
         else if (v.status === "active") status = "active";
@@ -143,7 +164,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     json(res, 200, { plans });
   });
 
-  // POST /api/portal/:resellerId/upload-receipt â€” a customer attaches a
+  // POST /api/portal/:resellerId/upload-receipt — a customer attaches a
   // photo of their bank transfer receipt (or a PDF) before/while
   // submitting their signup. Returns a URL to include as `receiptUrl`
   // in the POST /signup body above; the text `reference` field is
@@ -160,7 +181,7 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     }
   });
 
-  // POST /api/portal/:resellerId/support/upload â€” a customer attaching
+  // POST /api/portal/:resellerId/support/upload — a customer attaching
   // a photo, PDF, or voice note to their support request (see
   // POST /support below, `attachmentUrl`). Same storage/validation as
   // upload-receipt above, just a separate rate-limit bucket so a burst
@@ -180,6 +201,10 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
   // POST /api/portal/:resellerId/redeem — allows a client to enter a voucher code directly
   router.post("/api/portal/:resellerId/redeem", async (req, res, { params, body }) => {
     const resellerId = params.resellerId;
+    // Guessing codes: limit per device network and per WiFi business.
+    if (await rateLimitByIp(req, res, "portal-redeem", { max: 30, windowMs: 15 * 60000 })) return;
+    { const { rateLimitByKey } = await import("../rateLimit.js");
+      if (await rateLimitByKey(res, `portal-redeem-r:${resellerId}`, { max: 300, windowMs: 60 * 60000 })) return; }
     const { voucherCode, clientMac } = body || {};
     if (!voucherCode) return json(res, 400, { error: "Voucher code is required" });
 
@@ -191,7 +216,11 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
       const plan = voucher.plan_id ? await db.prepare("SELECT * FROM plans WHERE id = ?").get(voucher.plan_id) : null;
       const exp = Date.now() + planDurationMs(plan);
       const claim = await db.prepare("UPDATE vouchers SET status='active', expires_at=?, redeemed_at=? WHERE id=? AND status='unused'").run(exp, Date.now(), voucher.id);
-      if (claim.changes === 1) { voucher.status = "active"; voucher.expires_at = exp; }
+      if (claim.changes === 1) {
+        voucher.status = "active"; voucher.expires_at = exp;
+        // Scratch card sold for cash: SafeLinks' share (pay-as-you-go) is owed.
+        await recordFee(resellerId, { source: "card", ref: voucher.id, saleAmount: voucher.sale_price ?? plan?.price, collected: false, durationMs: planDurationMs(plan) });
+      }
     }
     if (voucher.status !== 'active') return json(res, 400, { error: "This voucher is currently " + voucher.status + "." });
     if (Number(voucher.expires_at) < Date.now()) return json(res, 400, { error: "This voucher has expired. Please contact the reseller." });
@@ -208,11 +237,11 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
 
   // POST /api/portal/:resellerId/signup
   // body: { name, email, phone, business, planId, method, reference }
-  // Always creates a pending_activations row â€” nothing is issued until
+  // Always creates a pending_activations row — nothing is issued until
   // the reseller confirms the transfer landed.
   router.post("/api/portal/:resellerId/signup", async (req, res, { params, body }) => {
     // Deliberately generous: many real customers can share one public
-    // IP at a busy location (office/cafe WiFi behind NAT) â€” this limit
+    // IP at a busy location (office/cafe WiFi behind NAT) — this limit
     // exists to stop scripted pending_activations spam, not to throttle
     // a legitimately busy hotspot.
     if (await rateLimitByIp(req, res, "portal-signup", { max: 30, windowMs: 60 * 60000 })) return;
@@ -240,11 +269,11 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
 
     json(res, 202, {
       status: "pending", pendingActivationId: pendingId,
-      message: "Submitted â€” waiting on your reseller to confirm the payment landed.",
+      message: "Submitted — waiting on your reseller to confirm the payment landed.",
     });
   });
 
-  // POST /api/portal/:resellerId/support â€” an end-user (not the reseller
+  // POST /api/portal/:resellerId/support — an end-user (not the reseller
   // themselves) raising an issue from the Captive Portal. No auth: these
   // visitors never get a login, just a name/email/phone to be reached at.
   // Notifies the reseller the same way a payment confirmation does; the
@@ -308,13 +337,16 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const rrow = await db.prepare("SELECT currency, paystack_subaccount FROM resellers WHERE id=?").get(resellerId);
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
     if (String(rrow.currency || "NGN").toUpperCase() !== "NGN") return json(res, 400, { error: "Instant transfer is only available in NGN" });
+    if (paystack.isEnabled() && !rrow.paystack_subaccount) return json(res, 400, { error: "Online payment isn't set up for this WiFi yet. Ask the owner for a voucher." });
     const ck = await prepareCheckout(resellerId, body || {}, "Instant Transfer");
+    await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });
     if (ck.free) return json(res, 200, { ok: true, free: true, reference: ck.reference, ...ck.quote });
     try {
       const t = await paystack.chargeBankTransfer({
         amountMajor: ck.amount, email: ck.email, reference: ck.reference,
         subaccount: rrow.paystack_subaccount || undefined,
+        platformFee: feeOf(ck.amount, await resellerFeePct(resellerId)),
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
       });
       return json(res, 200, { ok: true, reference: ck.reference, pendingActivationId: ck.pendingId, amount: ck.amount, currency: "NGN", quote: ck.quote, ...t });
@@ -361,20 +393,38 @@ router.get("/api/portal/:resellerId/status", async (req, res, { params }) => {
     const resellerId = params.resellerId;
     const rrow = await db.prepare("SELECT currency, paystack_subaccount FROM resellers WHERE id=?").get(resellerId);
     if (!rrow) return json(res, 404, { error: "Reseller not found" });
+    if (paystack.isEnabled() && !rrow.paystack_subaccount) return json(res, 400, { error: "Online payment isn't set up for this WiFi yet. Ask the owner for a voucher." });
     const ck = await prepareCheckout(resellerId, body || {}, "Card");
+    await syncSubaccountSplit(resellerId);
     if (ck.error) return json(res, ck.status || 400, { error: ck.error });
     if (ck.free) return json(res, 200, { ok: true, free: true, reference: ck.reference });
     const gws = listEnabledProviders();
     const provider = gws.includes("paystack") ? "paystack" : gws[0];
     if (!provider) return json(res, 400, { error: "No payment gateway configured" });
     await db.prepare("UPDATE payments SET method=? WHERE reference=?").run(`online:${provider}`, ck.reference);
+    // Which way to pay on the Paystack page: "bank" = Pay with OPay (and
+    // other bank apps), "card", "ussd". Anything else: all of them.
+    const CHANNELS = { bank: ["bank"], card: ["card"], ussd: ["ussd"] };
+    const channels = provider === "paystack" ? CHANNELS[String(body?.channel || "")] : undefined;
     try {
-      const init = await initiateProviderPayment(provider, {
+      const params = {
         amountMajor: ck.amount, currency: rrow.currency || "NGN", email: ck.email, reference: ck.reference,
-        callbackUrl: `${(process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "")}/payment-callback`,
+        callbackUrl: portalReturnUrl(body?.returnUrl, resellerId),
         subaccount: provider === "paystack" ? rrow.paystack_subaccount || undefined : undefined,
+        platformFee: feeOf(ck.amount, await resellerFeePct(resellerId)),
         metadata: { purpose: ck.purpose, reseller_id: resellerId, plan_id: ck.planId, customer_name: ck.name, customer_phone: ck.phone },
-      });
+        channels,
+      };
+      let init;
+      try {
+        init = await initiateProviderPayment(provider, params);
+      } catch (e) {
+        // That channel may be switched off on the Paystack account: fall
+        // back to the normal checkout with every channel, not an error.
+        if (!channels) throw e;
+        console.log(`[portal] Paystack channel ${channels} refused (${e.message}); using all channels`);
+        init = await initiateProviderPayment(provider, { ...params, channels: undefined });
+      }
       return json(res, 200, { ok: true, checkoutUrl: init.authorizationUrl, reference: ck.reference, pendingActivationId: ck.pendingId });
     } catch (e) {
       await db.prepare("UPDATE payments SET status='failed' WHERE reference=?").run(ck.reference);

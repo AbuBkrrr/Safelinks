@@ -9,7 +9,7 @@ use russh_keys::key::PublicKey;
 use serde::Serialize;
 
 
-const SL_BACKEND: &str = "https://safelinks.name.ng";
+const SL_BACKEND: &str = "https://safelinks.com.ng";
 
 struct AcceptAllKeys;
 
@@ -21,7 +21,25 @@ impl client::Handler for AcceptAllKeys {
     }
 }
 
+/// MikroTik logs in as "admin", OpenWrt / GL.iNet as "root". A reseller
+/// should not have to know which, so "admin" falls back to "root".
 async fn connect(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAllKeys>, String> {
+    match connect_as(ip, user, password).await {
+        Ok(s) => Ok(s),
+        Err(e) if user == "admin" && e.starts_with("Authentication rejected") => {
+            connect_as(ip, "root", password).await.map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// "openwrt" or "mikrotik", read from the router itself.
+async fn detect_platform(session: &mut Handle<AcceptAllKeys>) -> &'static str {
+    let out = exec_raw(session, "cat /etc/openwrt_release").await.unwrap_or_default();
+    if out.contains("DISTRIB_ID") { "openwrt" } else { "mikrotik" }
+}
+
+async fn connect_as(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAllKeys>, String> {
     let addr = format!("{}:22", ip);
     let mut preferred = russh::Preferred::default();
     preferred.kex = std::borrow::Cow::Borrowed(&[
@@ -34,6 +52,14 @@ async fn connect(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAl
         russh::kex::ECDH_SHA2_NISTP521,
         russh::kex::CURVE25519,
         russh::kex::CURVE25519_PRE_RFC_8731,
+    ]);
+    // RouterOS 6 before 6.45 only has SHA-1 RSA host keys ("ssh-rsa").
+    preferred.key = std::borrow::Cow::Borrowed(&[
+        russh_keys::key::ED25519,
+        russh_keys::key::ECDSA_SHA2_NISTP256,
+        russh_keys::key::RSA_SHA2_256,
+        russh_keys::key::RSA_SHA2_512,
+        russh_keys::key::SSH_RSA,
     ]);
     let mut cfg_inner = client::Config::default();
     cfg_inner.preferred = preferred;
@@ -59,6 +85,133 @@ async fn connect(ip: &str, user: &str, password: &str) -> Result<Handle<AcceptAl
         return Err(format!("Authentication rejected for user '{}'", user));
     }
     Ok(session)
+}
+
+// ---------------------------------------------------------------------------
+// Old MikroTik routers. The setup script is tested down to RouterOS 6.42.
+// Anything older (RouterOS 3, 4, 5 and early 6) is first moved to RouterOS
+// 6.49 long-term, MikroTik's free update: the router downloads MikroTik's own
+// signed package (RouterOS checks the signature) and restarts. RouterOS 5
+// and older only accept Telnet from this app, so that is used for this step.
+// ---------------------------------------------------------------------------
+const OLDEST_TESTED: (u32, u32) = (6, 42);
+const UPGRADE_TO: &str = "6.49.19";
+
+enum Console {
+    Ssh(Handle<AcceptAllKeys>),
+    Telnet(crate::ros_telnet::Telnet),
+}
+
+impl Console {
+    async fn run(&mut self, cmd: &str, wait: Duration) -> Result<String, String> {
+        match self {
+            Console::Ssh(h) => tokio::time::timeout(wait, exec_raw(h, cmd))
+                .await
+                .map_err(|_| "The router stopped answering".to_string())?,
+            Console::Telnet(t) => t.run(cmd, wait).await,
+        }
+    }
+}
+
+/// (version text, major, minor, architecture, board) as the router reports.
+async fn ros_info(c: &mut Console) -> Result<(String, u32, u32, String, String), String> {
+    // "SL" . "V=" so the echoed command itself never matches.
+    let out = c
+        .run(":put (\"SL\" . \"V=\" . [/system resource get version] . \";\" . [/system resource get architecture-name] . \";\" . [/system resource get board-name])", Duration::from_secs(20))
+        .await?;
+    let line = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("SLV=").map(|x| x.to_string()))
+        .ok_or_else(|| "This MikroTik is too old to read its version (RouterOS 3 or older). SafeLinks needs RouterOS 6 or newer.".to_string())?;
+    let mut p = line.split(';');
+    let ver = p.next().unwrap_or("").trim().to_string();
+    let arch = p.next().unwrap_or("").trim().to_string();
+    let board = p.next().unwrap_or("").trim().to_string();
+    let num: Vec<u32> = ver
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|x| !x.is_empty())
+        .take(2)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    Ok((ver, *num.first().unwrap_or(&0), *num.get(1).unwrap_or(&0), arch, board))
+}
+
+/// RouterOS 6 package name for this hardware; None when it can't run 6.
+fn v6_arch(arch: &str) -> Option<&'static str> {
+    match arch.to_ascii_lowercase().as_str() {
+        "x86" | "i386" | "x86_64" => Some("x86"),
+        "mipsbe" => Some("mipsbe"),
+        "powerpc" | "ppc" => Some("ppc"),
+        "tile" => Some("tile"),
+        "arm" => Some("arm"),
+        "mmips" => Some("mmips"),
+        "smips" => Some("smips"),
+        _ => None, // e.g. mipsle (RB500 series) stopped at RouterOS 5
+    }
+}
+
+/// SSH, or Telnet when the router's SSH is too old for this app.
+async fn open_console(ip: &str, user: &str, password: &str) -> Result<Console, String> {
+    match connect(ip, user, password).await {
+        Ok(h) => Ok(Console::Ssh(h)),
+        Err(e) if e.contains("No common") || e.contains("Timed out connecting") => {
+            let mut t = crate::ros_telnet::Telnet::connect(ip, 23).await.map_err(|_| e.clone())?;
+            t.login(user, password).await?;
+            Ok(Console::Telnet(t))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes sure a MikroTik runs RouterOS 6.42 or newer, updating it if needed.
+/// Ok(true) when it was updated. Leaves no connection open.
+async fn ensure_modern_routeros(ip: &str, user: &str, password: &str, log: &mut Vec<String>) -> Result<bool, String> {
+    let mut c = open_console(ip, user, password).await?;
+    if let Console::Ssh(h) = &mut c {
+        if detect_platform(h).await == "openwrt" {
+            if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+            return Ok(false);
+        }
+    }
+    let (ver, major, minor, arch, board) = ros_info(&mut c).await?;
+    if (major, minor) >= OLDEST_TESTED {
+        if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+        return Ok(false);
+    }
+    let pkg_arch = v6_arch(&arch).ok_or_else(|| format!(
+        "This MikroTik ({}, RouterOS {}) is too old to run RouterOS 6, which SafeLinks needs. Use a newer MikroTik model.", board, ver))?;
+    log.push(format!("This MikroTik runs RouterOS {}. Updating it to RouterOS {} first (free MikroTik update, about 5 minutes). Keep it plugged in.", ver, UPGRADE_TO));
+    let file = format!("routeros-{}-{}.npk", pkg_arch, UPGRADE_TO);
+    // download.mikrotik.com over http: RouterOS 5 has no https, and RouterOS
+    // verifies the package's MikroTik signature before installing it.
+    let out = c
+        .run(&format!("/tool fetch url=\"http://download.mikrotik.com/routeros/{}/{}\" dst-path=\"{}\"", UPGRADE_TO, file, file), Duration::from_secs(900))
+        .await?;
+    if !out.contains("finished") {
+        let why = out.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("status:")).last().unwrap_or("").to_string();
+        return Err(format!("The router could not download the RouterOS update. Check its internet cable. {}", why));
+    }
+    let _ = c.run("/system script remove [find name=\"safelinks-update\"]", Duration::from_secs(10)).await;
+    let _ = c.run("/system script add name=\"safelinks-update\" source=\"/system reboot\"", Duration::from_secs(10)).await;
+    let _ = c.run("/system script run safelinks-update", Duration::from_secs(5)).await;
+    drop(c);
+    log.push("Router is installing the update and restarting...".to_string());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    for _ in 0..48 {
+        if let Ok(mut c) = open_console(ip, user, password).await {
+            if let Ok((v, ma, mi, _, _)) = ros_info(&mut c).await {
+                let _ = c.run("/system script remove [find name=\"safelinks-update\"]", Duration::from_secs(10)).await;
+                if let Console::Ssh(h) = c { let _ = h.disconnect(russh::Disconnect::ByApplication, "", "").await; }
+                if (ma, mi) >= OLDEST_TESTED {
+                    log.push(format!("Router updated to RouterOS {}.", v));
+                    return Ok(true);
+                }
+                return Err(format!("The router restarted but is still on RouterOS {}; its licence may not allow updates. Update it to RouterOS 6 or 7 in Winbox, then click Set up again.", v));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Err("The router has not come back after the update. Wait 5 minutes, then click Set up again.".to_string())
 }
 
 fn is_ros_error(s: &str) -> bool {
@@ -296,9 +449,29 @@ pub async fn installer_router_test_ssh(
     user: String,
     password: String,
 ) -> Result<TestSshResult, String> {
-    let mut session = connect(&ip, &user, &password).await?;
-    let identity = exec(&mut session, "/system identity print").await?;
-    let resource = exec(&mut session, "/system resource print").await?;
+    let mut session = match connect(&ip, &user, &password).await {
+        Ok(s) => s,
+        Err(e) if e.contains("No common") => {
+            // RouterOS 5 or older: readable over Telnet, updated during setup.
+            let mut t = crate::ros_telnet::Telnet::connect(&ip, 23).await.map_err(|_| e.clone())?;
+            t.login(&user, &password).await?;
+            let mut c = Console::Telnet(t);
+            let (ver, _, _, arch, board) = ros_info(&mut c).await?;
+            let note = if v6_arch(&arch).is_some() {
+                format!("RouterOS {}: SafeLinks will update it to RouterOS {} during setup.", ver, UPGRADE_TO)
+            } else {
+                format!("RouterOS {}: this model is too old for SafeLinks (it can't run RouterOS 6).", ver)
+            };
+            return Ok(TestSshResult { ok: true, ip, identity: format!("MikroTik {}", board), resource: note });
+        }
+        Err(e) => return Err(e),
+    };
+    let (identity, resource) = if detect_platform(&mut session).await == "openwrt" {
+        let rel = exec_raw(&mut session, "cat /etc/openwrt_release; cat /tmp/sysinfo/model 2>/dev/null").await.unwrap_or_default();
+        (format!("OpenWrt router ({})", exec_raw(&mut session, "uci -q get system.@system[0].hostname").await.unwrap_or_default().trim()), rel)
+    } else {
+        (exec(&mut session, "/system identity print").await?, exec(&mut session, "/system resource print").await?)
+    };
     let _ = session
         .disconnect(russh::Disconnect::ByApplication, "", "")
         .await;
@@ -325,14 +498,18 @@ pub async fn installer_router_apply_config(
     if ssid.is_empty() || ssid.len() > 32 {
         return Err("SSID must be 1..32 characters".into());
     }
-    if wifi_password.len() < 8 {
-        return Err("WiFi password must be at least 8 characters".into());
-    }
+    // Hotspot WiFi is always open (customers go straight to the payment
+    // page); the backend ignores any password an older app sends.
+    let _ = &wifi_password;
 
-    let mut session = connect(&ip, &user, &password).await?;
     let mut log: Vec<String> = Vec::new();
     let mut applied = 0usize;
     let mut failed = 0usize;
+    if let Err(e) = ensure_modern_routeros(&ip, &user, &password, &mut log).await {
+        log.push(format!("ERROR: {}", e));
+        return Ok(ApplyResult { ok: false, ssid, applied, failed: 1, log });
+    }
+    let mut session = connect(&ip, &user, &password).await?;
 
     // The router setup script lives ONLY on the backend. We ask it for a
     // setup code bound to this reseller + WiFi settings, then run the one
@@ -347,7 +524,9 @@ pub async fn installer_router_apply_config(
         let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
         return Ok(ApplyResult { ok: false, ssid, applied, failed, log });
     }
-    let (code, command) = match request_setup_command(&auth, &ssid, &wifi_password, admin_mac.as_deref().unwrap_or("")).await {
+    let platform = detect_platform(&mut session).await;
+    log.push(format!("Router type: {}", if platform == "openwrt" { "OpenWrt / GL.iNet" } else { "MikroTik" }));
+    let (code, command) = match request_setup_command(&auth, &ssid, &wifi_password, admin_mac.as_deref().unwrap_or(""), platform).await {
         Ok(v) => v,
         Err(e) => {
             failed = 1;
@@ -356,33 +535,40 @@ pub async fn installer_router_apply_config(
             return Ok(ApplyResult { ok: false, ssid, applied, failed, log });
         }
     };
-    log.push(format!("Setup code {} created. Configuring router...", code));
-    match exec_raw(&mut session, &command).await {
-        Ok(out) => {
-            if out.contains("STATUS OK") {
-                applied = 1;
-                log.push("SUCCESS: router configured, paired and serving the portal.".to_string());
-            } else {
-                failed = 1;
-                log.push("Setup did not report STATUS OK. Router output:".to_string());
-            }
-            let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-            let start = lines.len().saturating_sub(15);
-            for line in &lines[start..] {
-                log.push(line.trim().to_string());
+    if platform == "openwrt" {
+        // OpenWrt keeps its settings (no reset): the script runs to the end
+        // over this connection and prints DONE.
+        log.push(format!("Setup code {} created. Setting up the router (about a minute)...", code));
+        let out = exec_raw(&mut session, &command).await.unwrap_or_else(|e| format!("(connection closed: {})", e));
+        let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
+        for line in out.lines().filter(|l| l.contains("SAFE_Links")).take(12) { log.push(line.trim().to_string()); }
+        if out.contains("SAFE_Links: DONE") && wait_for_pairing(&auth, &code, 60).await {
+            applied = 1;
+            log.push("SUCCESS: router configured, paired and serving the portal.".to_string());
+        } else {
+            failed = 1;
+            if !out.contains("SAFE_Links") {
+                log.push("The router could not download the setup. Is its internet (WAN) cable plugged in?".to_string());
+                for line in out.lines().filter(|l| !l.trim().is_empty()).take(6) { log.push(line.trim().to_string()); }
             }
         }
-        Err(e) => {
-            // Enabling the hotspot can drop the SSH session near the end;
-            // the router finishes on its own and checks in within ~15s.
-            log.push(format!("Connection closed during setup ({}). The router continues on its own; check your dashboard in 30 seconds.", e));
-            applied = 1;
+        return Ok(ApplyResult { ok: failed == 0, ssid, applied, failed, log });
+    }
+    log.push(format!("Setup code {} created. Resetting the router and setting it up...", code));
+    // The reset drops this connection; that is expected.
+    let out = exec_raw(&mut session, &command).await.unwrap_or_else(|e| format!("(connection closed: {})", e));
+    let _ = session.disconnect(russh::Disconnect::ByApplication, "", "").await;
+    if out.contains("failure") && !out.contains("RESETTING") {
+        failed = 1;
+        log.push("The router could not download the setup. Is its internet cable in port 1 (ether1)?".to_string());
+        for line in out.lines().filter(|l| !l.trim().is_empty()).take(8) { log.push(line.trim().to_string()); }
+    } else {
+        log.push("Router is restarting with SafeLinks. Waiting for it to come online (up to 5 minutes)...".to_string());
+        match wait_for_pairing(&auth, &code, 300).await {
+            true => { applied = 1; log.push("SUCCESS: router configured, paired and serving the portal.".to_string()); }
+            false => { failed = 1; log.push("The router has not come online yet. Check its internet cable, then look at your dashboard in a few minutes.".to_string()); }
         }
     }
-
-    let _ = session
-        .disconnect(russh::Disconnect::ByApplication, "", "")
-        .await;
 
     Ok(ApplyResult {
         ok: failed == 0,
@@ -437,7 +623,7 @@ async fn build_status(session: &mut Handle<AcceptAllKeys>) -> RouterStatus {
 
     let wg_out = exec(session, "/ip hotspot walled-garden print").await.unwrap_or_default();
     let wg_count = count_ros_entries(&wg_out);
-    let has_safelinks = wg_out.contains("safelinks.name.ng");
+    let has_safelinks = wg_out.contains("safelinks.com.ng");
     let has_backend = wg_out.contains("backend-services-production");
     checks.push(StatusCheck {
         label: "Walled garden".into(),
@@ -535,7 +721,7 @@ pub async fn installer_save_rsc(
     if auth.is_empty() {
         return Err("Sign in first: the setup command is created by your SAFE_Links account.".into());
     }
-    let (code, command) = request_setup_command(&auth, &ssid, &wifi_password, &admin_mac).await?;
+    let (code, command) = request_setup_command(&auth, &ssid, &wifi_password, &admin_mac, "mikrotik").await?;
     let body = format!(
         "SAFE_Links router setup (code {}, valid 60 minutes)\r\n\r\nOpen Winbox > New Terminal on the MikroTik and paste this ONE line:\r\n\r\n{}\r\n",
         code, command
@@ -557,6 +743,7 @@ async fn request_setup_command(
     ssid: &str,
     wifi_password: &str,
     admin_mac: &str,
+    platform: &str,
 ) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -565,7 +752,7 @@ async fn request_setup_command(
     let resp = client
         .post(format!("{}/api/reseller/pairing-codes", backend_url()))
         .bearer_auth(auth_token)
-        .json(&serde_json::json!({ "ssid": ssid, "wifiPassword": wifi_password, "adminMac": admin_mac }))
+        .json(&serde_json::json!({ "ssid": ssid, "wifiPassword": wifi_password, "adminMac": admin_mac, "reset": true }))
         .send()
         .await
         .map_err(|e| format!("network: {}", e))?;
@@ -575,8 +762,35 @@ async fn request_setup_command(
         return Err(body.get("error").and_then(|v| v.as_str()).unwrap_or("request failed").to_string());
     }
     let code = body.get("code").and_then(|v| v.as_str()).ok_or("no code in response")?.to_string();
-    let command = body.get("command").and_then(|v| v.as_str()).ok_or("no command in response")?.to_string();
+    if platform == "openwrt" {
+        let cmd = body.get("openwrtCommand").and_then(|v| v.as_str())
+            .ok_or("SAFE_Links has not been updated for OpenWrt routers yet")?.to_string();
+        return Ok((code, cmd));
+    }
+    let url = body.get("setupUrl").and_then(|v| v.as_str()).ok_or("no setupUrl in response")?.to_string();
+    // Download the setup script to the router, wipe its old settings and run
+    // the script as the router starts up clean. Works the same on a new
+    // router and on one somebody configured before.
+    let command = format!(
+        ":local f \"safelinks-setup.rsc\"; :if ([:len [/file find name=\"flash\" type=\"directory\"]] > 0) do={{ :set f \"flash/safelinks-setup.rsc\" }}; /tool fetch url=\"{}\" dst-path=$f check-certificate=no; :delay 3s; :put \"SAFE_Links: RESETTING\"; /system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=$f",
+        url
+    );
     Ok((code, command))
+}
+
+/// Poll the dashboard until the router has used its setup code.
+async fn wait_for_pairing(auth_token: &str, code: &str, max_secs: u64) -> bool {
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(10)).build() { Ok(c) => c, Err(_) => return false };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(max_secs);
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        if let Ok(r) = client.get(format!("{}/api/reseller/pairing-codes/{}", backend_url(), code)).bearer_auth(auth_token).send().await {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if v.get("status").and_then(|s| s.as_str()) == Some("used") { return true; }
+            }
+        }
+    }
+    false
 }
 
 /// Backend base URL; SAFELINKS_API overrides it for staging/self-hosting.

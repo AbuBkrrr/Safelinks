@@ -10,7 +10,7 @@ import { normalizePhone, sendMessage, naira } from "./notify.js";
 const TZ_OFFSET_H = Number(process.env.BUSINESS_TZ_OFFSET ?? 1); // Africa/Lagos
 export const localHour = (t = Date.now()) => new Date(t + TZ_OFFSET_H * 3600e3).getUTCHours();
 export const localDay = (t = Date.now()) => new Date(t + TZ_OFFSET_H * 3600e3).toISOString().slice(0, 10);
-const appUrl = () => (process.env.APP_URL || "https://www.safelinks.name.ng").replace(/\/$/, "");
+const appUrl = () => (process.env.APP_URL || "https://safelinks.com.ng").replace(/\/$/, "");
 const randCode = (n) => crypto.randomBytes(n).toString("hex").toUpperCase().slice(0, n);
 
 // ---------- pricing -----------------------------------------------------
@@ -68,6 +68,45 @@ export async function upsertCustomer(resellerId, { phone, name, email, referralC
   return c;
 }
 
+// ---------- voucher codes ------------------------------------------------
+// 6 characters: the reseller's 2 initials + 4 random ones ("New Network" →
+// NN7K3P). Upper case only, without look-alikes (0/O, 1/I/L), because
+// customers type them. Unique across SafeLinks (vouchers.username is).
+const CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+export function resellerInitials(companyName) {
+  const words = String(companyName || "").toUpperCase().replace(/[^A-Z ]/g, " ").split(/\s+/).filter(Boolean);
+  let ini = words.length >= 2 ? words[0][0] + words[1][0] : (words[0] || "").slice(0, 2);
+  if (ini.length < 2) ini = (ini + "SL").slice(0, 2);
+  return ini;
+}
+/** n unique codes at once (2 database trips, not 2 per code). */
+export async function newVoucherCodes(resellerId, n) {
+  const r = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
+  const ini = resellerInitials(r?.company_name);
+  const rnd = (k) => Array.from(crypto.randomBytes(k), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+  const out = new Set();
+  for (let round = 0; round < 6 && out.size < n; round++) {
+    const want = new Set();
+    while (want.size < (n - out.size) * 2 + 5) { const c = round < 4 ? ini + rnd(4) : ini[0] + rnd(5); if (!out.has(c)) want.add(c); }
+    const list = [...want];
+    const taken = new Set((await db.prepare(`SELECT UPPER(username) AS u FROM vouchers WHERE UPPER(username) IN (${list.map(() => "?").join(",")})`).all(...list)).map((x) => x.u));
+    for (const c of list) { if (out.size >= n) break; if (!taken.has(c)) out.add(c); }
+  }
+  return [...out];
+}
+export async function newVoucherCode(resellerId) {
+  const r = await db.prepare("SELECT company_name FROM resellers WHERE id = ?").get(resellerId);
+  const ini = resellerInitials(r?.company_name);
+  const rnd = (n) => Array.from(crypto.randomBytes(n), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+  for (let i = 0; i < 40; i++) {
+    // Almost always the initials; if that reseller has used up most codes,
+    // keep one initial and add more randomness (still 6 characters).
+    const code = i < 30 ? ini + rnd(4) : ini[0] + rnd(5);
+    if (!(await db.prepare("SELECT 1 FROM vouchers WHERE UPPER(username) = ?").get(code))) return code;
+  }
+  return rnd(6);
+}
+
 // ---------- vouchers ----------------------------------------------------
 /** Create a voucher + router logins. durationMs overrides the plan length
  *  (trials, referral rewards). Returns the voucher row. */
@@ -75,7 +114,7 @@ export async function issueVoucher({ resellerId, plan, customer = null, clientMa
   const now = Date.now();
   const v = {
     id: id("v"), reseller_id: resellerId,
-    username: `U${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+    username: await newVoucherCode(resellerId),
     password: crypto.randomBytes(6).toString("base64url"),
     plan_id: plan?.id || null, created_at: now,
     expires_at: now + (durationMs || planDurationMs(plan)),

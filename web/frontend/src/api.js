@@ -83,8 +83,16 @@ export const api = {
 
   // --- Auth ---
   login: (email, password) => post("/api/auth/login", { email, password }, { auth: false }),
+  login2fa: (ticket, code) => post("/api/auth/2fa", { ticket, code }, { auth: false }),
+  twoFactor: {
+    status: () => get("/api/admin/2fa"),
+    setup: () => post("/api/admin/2fa/setup", {}),
+    enable: (code) => post("/api/admin/2fa/enable", { code }),
+    recovery: (code) => post("/api/admin/2fa/recovery", { code }),
+    disable: (password, code) => post("/api/admin/2fa/disable", { password, code }),
+  },
   signup: (email, password, companyName, phone, securityQuestion, securityAnswer, referralCode) =>
-    post("/api/auth/signup", { email, password, companyName, phone, securityQuestion, securityAnswer, referralCode }, { auth: false }),
+    post("/api/auth/signup", { email, password, companyName, phone, securityQuestion, securityAnswer, referralCode, mkt: (() => { try { return JSON.parse(localStorage.getItem("sl_mkt") || "null") || undefined; } catch (_) { return undefined; } })() }, { auth: false }),
   googleLogin: (idToken) => post("/api/auth/google", { idToken }, { auth: false }),
   getSecurityQuestion: (email) => post("/api/auth/password-reset/question", { email }, { auth: false }),
   verifySecurityAnswer: (email, answer) => post("/api/auth/password-reset/verify-answer", { email, answer }, { auth: false }),
@@ -103,8 +111,12 @@ export const api = {
   // --- Super Admin ---
   admin: {
     resellers: () => get("/api/admin/resellers"),
+    usage: () => get("/api/admin/usage"),
+    usageFees: (id) => get(`/api/admin/usage/${id}/fees`),
     routersLive: () => get("/api/admin/routers/live"),
-    setResellerStatus: (id, status) => put(`/api/admin/resellers/${id}/status`, { status }),
+    setResellerStatus: (id, status, days) => put(`/api/admin/resellers/${id}/status`, { status, days }),
+    resetResellerPassword: (id) => post(`/api/admin/resellers/${id}/reset-password`, {}),
+    deleteReseller: (id, confirm) => post(`/api/admin/resellers/${id}/delete`, { confirm }),
     platformPlans: () => get("/api/admin/plans"),
     updatePlatformPlan: (id, body) => put(`/api/admin/platform-plans/${id}`, body),
     createPlatformPlan: (body) => post("/api/admin/plans", body),
@@ -168,8 +180,10 @@ export const api = {
   reseller: {
     vouchers: () => get("/api/reseller/vouchers"),
   generateVouchers: (body) => post("/api/reseller/vouchers/generate", body),
+  confirmVoucherGeneration: (reference) => post("/api/reseller/vouchers/generate/confirm", { reference }),
     setVoucherStatus: (id, status) => put(`/api/reseller/vouchers/${id}/status`, { status }),
     deleteVoucher: (id) => del(`/api/reseller/vouchers/${id}`),
+    bulkDeleteVouchers: (ids) => post("/api/reseller/vouchers/bulk-delete", { ids }),
 
     sessions: () => get("/api/reseller/active-sessions"),
     activeSessions: () => get("/api/reseller/active-sessions"),
@@ -184,6 +198,10 @@ export const api = {
     registerRouter: (body) => post("/api/reseller/routers", body),
     createPairingCode: () => post("/api/reseller/pairing-codes", {}),
     pairingCodeStatus: (code) => get(`/api/reseller/pairing-codes/${code}`),
+    controllers: () => get("/api/reseller/controllers"),
+    testController: (body) => post("/api/reseller/controllers/test", body),
+    addController: (body) => post("/api/reseller/controllers", body),
+    removeController: (id) => del(`/api/reseller/controllers/${id}`),
     commands: () => get("/api/reseller/commands"),
 
     deliveryLogs: () => get("/api/reseller/delivery-logs"),

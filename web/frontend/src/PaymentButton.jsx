@@ -1,3 +1,4 @@
+import { getToken } from "./api.js";
 ﻿import React, { useEffect, useState } from "react";
 import { CreditCard, Loader2 } from "lucide-react";
 import { T, Btn } from "./ui.jsx";
@@ -39,7 +40,9 @@ export default function PaymentButton({
     try {
       const res = await fetch(`${BASE_URL}/api/payments/initiate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // The subscription is paid for the logged-in reseller only, so the
+        // server needs their login.
+        headers: { "Content-Type": "application/json", ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}) },
         body: JSON.stringify({
           provider: selected,
           purpose,

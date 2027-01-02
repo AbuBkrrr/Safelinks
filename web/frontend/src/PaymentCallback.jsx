@@ -30,6 +30,11 @@ export default function PaymentCallback({ onDone }) {
           const res = await fetch(`${BASE_URL}/api/payments/verify/${provider}/${encodeURIComponent(reference)}`);
           const data = await res.json();
           if (data.ok && data.paid) {
+            // Paid from a WiFi page: go back there so it signs this device in.
+            try {
+              const back = localStorage.getItem("safelinks_portal_url");
+              if (back && localStorage.getItem("safelinks_pending_id")) { localStorage.removeItem("safelinks_portal_url"); window.location.replace(back); return; }
+            } catch (_) {}
             setStatus("ok");
             setMessage("Payment confirmed! Your access is active.");
             return;

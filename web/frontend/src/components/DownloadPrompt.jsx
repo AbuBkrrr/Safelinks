@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 // Apps are built by CI from source and published as the latest GitHub release.
-const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "https://github.com/AbuBkrrr/Safelinks/releases/latest/download";
+const DOWNLOAD_BASE = import.meta.env.VITE_DOWNLOAD_BASE || "/downloads";
 
 const DownloadPrompt = () => {
   const [os, setOs] = useState(null);

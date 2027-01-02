@@ -129,7 +129,7 @@ async fn check_internet() -> bool {
         Ok(c) => c,
         Err(_) => return false,
     };
-    let fut = client.head("https://www.safelinks.name.ng/").send();
+    let fut = client.head("https://safelinks.com.ng/").send();
     match tokio::time::timeout(std::time::Duration::from_secs(5), fut).await {
         Ok(Ok(_)) => true,
         _ => false,

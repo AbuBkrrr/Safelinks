@@ -4,6 +4,20 @@ import { hashPassword, verifyPassword } from "../auth.js";
 import { rateLimitByIp } from "../rateLimit.js";
 import { sweepVoucherExpiry } from "../jobs.js";
 import { queueVoucherOnRouters, commandLine } from "../routerCommands.js";
+import { recordFee } from "../fees.js";
+import { planDurationMs } from "../planDuration.js";
+
+/** First login on a printed voucher: its plan time starts now and, sold for
+ *  cash, SafeLinks' share (pay-as-you-go) is owed. Returns true if it was new. */
+export async function markFirstUse(resellerId, username, now) {
+  const fresh = await db.prepare("SELECT p.*, v.id, v.sale_price FROM vouchers v JOIN plans p ON p.id = v.plan_id WHERE v.username = ? AND v.reseller_id = ? AND v.starts_on_use = 1 AND v.first_used_at IS NULL").get(username, resellerId);
+  if (!fresh) return false;
+  const c = await db.prepare("UPDATE vouchers SET first_used_at = ?, expires_at = ? WHERE username = ? AND reseller_id = ? AND first_used_at IS NULL")
+    .run(now, now + planDurationMs(fresh), username, resellerId);
+  if (c.changes !== 1) return false;
+  await recordFee(resellerId, { source: "voucher", ref: fresh.id, saleAmount: fresh.sale_price ?? fresh.price, collected: false, durationMs: planDurationMs(fresh) });
+  return true;
+}
 
 // ─── Numeric coercion for RouterOS values ──────────────────────
 // RouterOS returns uptime as "1w2d3h4m5s" and cpu-load possibly as
@@ -73,7 +87,7 @@ export function registerAgentRoutes(router) {
     const html = `<html><head><title>SAFE_Links</title><script>(function(){var m='$(mac)',i='$(ip)',o='$(link-orig)',u='$(username)',e='$(error)';if(!o||o.length<3)o='http://budgetpro.com.ng/';var rid='$(reseller_id)';
     if(e.length>0){ document.body.innerHTML='<h3>Login failed: '+e+'</h3>'; }
     else if(u.length>0){ document.body.innerHTML='<h3>Logging you in...</h3>'; }
-    else { location.replace('https://www.safelinks.name.ng/portal/'+rid+'?mac='+encodeURIComponent(m)+'&ip='+encodeURIComponent(i)+'&dst='+encodeURIComponent(o)); }
+    else { location.replace('https://safelinks.com.ng/portal/'+rid+'?mac='+encodeURIComponent(m)+'&ip='+encodeURIComponent(i)+'&dst='+encodeURIComponent(o)); }
     })();</script></head><body style='background:#0f172a;color:#e2e8f0;font-family:sans-serif;text-align:center;padding:40px'><p style='font-size:14px'>Redirecting...</p></body></html>`;
     text(res, 200, html.replace('$(reseller_id)', req.query.rid || 'unknown'));
   });
@@ -124,9 +138,9 @@ export function registerAgentRoutes(router) {
       // (payments, portal, reseller, register). Match that, plus the
       // internal id for any rows queued the old way.
       const cmds = await db.prepare(
-        "SELECT id, type, payload FROM router_commands WHERE router_id IN (?, ?) AND status = 'pending' ORDER BY created_at ASC LIMIT 20"
+        "SELECT id, type, payload FROM router_commands WHERE router_id IN (?, ?) AND status = 'pending' ORDER BY (CASE WHEN payload LIKE '%\"sync\":1%' THEN 1 ELSE 0 END), created_at ASC LIMIT 20"
       ).all(routerRow.router_id, routerRow.id);
-      const base = process.env.APP_URL || "https://www.safelinks.name.ng";
+      const base = process.env.APP_URL || "https://safelinks.com.ng";
       const lines = [];
       // Voucher expiry (mark + queue cut-off) lives in jobs.js sweepVoucherExpiry.
 
@@ -223,16 +237,29 @@ export function registerAgentRoutes(router) {
     const hw = String(body.hw || "").trim().slice(0, 64);
     // Same physical router set up again (re-install, new reseller, reset):
     // reuse its record instead of leaving a dead "offline" duplicate.
-    const existing = hw ? await db.prepare("SELECT router_id FROM routers WHERE hw_id = ? ORDER BY last_check_in DESC LIMIT 1").get(hw) : null;
+    const existing = hw ? await db.prepare("SELECT router_id, reseller_id FROM routers WHERE hw_id = ? ORDER BY last_check_in DESC LIMIT 1").get(hw) : null;
+    // A router can't be moved to another account to leave unpaid fees behind.
+    if (existing && existing.reseller_id && existing.reseller_id !== resellerId) {
+      const { feesDue } = await import("../fees.js");
+      const prev = await db.prepare("SELECT service_paused_at FROM resellers WHERE id = ?").get(existing.reseller_id);
+      if (prev?.service_paused_at || (await feesDue(existing.reseller_id)) > 0) {
+        return err(res, 403, "this router belongs to an account with unpaid SafeLinks fees");
+      }
+    }
+    const adminPass = /^[A-Za-z0-9]{12,64}$/.test(String(body.admin_pass || "")) ? String(body.admin_pass) : null;
     const routerId = existing ? existing.router_id : `RTR-${resellerId.slice(-4).toUpperCase()}-${genCode(3)}`;
+    const platform = ["openwrt", "omada", "unifi", "ruijie"].includes(String(body.platform)) ? String(body.platform) : "mikrotik";
     if (existing) {
       await db.prepare("UPDATE routers SET reseller_id=?, api_key_hash=?, api_key=?, model=?, firmware=?, last_check_in=?, status='online' WHERE router_id=?")
         .run(resellerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, routerId);
       await db.prepare("UPDATE router_commands SET status='dropped' WHERE router_id=? AND status='pending'").run(routerId);
+      if (adminPass) await db.prepare("UPDATE routers SET admin_pass = ? WHERE router_id = ?").run(adminPass, routerId);
     } else {
       await db.prepare("INSERT INTO routers (id,reseller_id,router_id,api_key_hash,api_key,model,firmware,last_check_in,status,hw_id) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .run(id("rt"), resellerId, routerId, hashPassword(apiKey), apiKey, body.model || body.identity || "Unknown", body.firmware || "Unknown", now, "online", hw || null);
+      if (adminPass) await db.prepare("UPDATE routers SET admin_pass = ? WHERE router_id = ?").run(adminPass, routerId);
     }
+    await db.prepare("UPDATE routers SET platform = ? WHERE router_id = ?").run(platform, routerId);
     await db.prepare("INSERT INTO installations (id,reseller_id,router_id,ip,location,status,time) VALUES (?,?,?,?,?,?,?)")
       .run(id("i"), resellerId, routerId, body.ip || null, body.identity || null, "completed", now);
     await db.prepare("UPDATE pairing_codes SET status = 'used', router_id = ?, used_at = ? WHERE id = ?").run(routerId, now, pc.id);
@@ -242,30 +269,25 @@ export function registerAgentRoutes(router) {
       .run(id("n"), "super_admin", "install", "New reseller installation",
         `${reseller.company_name} completed a zero-touch installation (${routerId}) — now online.`, now, 0, "installs");
 
-    // Sync every currently-active voucher onto the freshly provisioned
-    // router, same as the manual registration path.
-    const activeVouchers = await db.prepare("SELECT * FROM vouchers WHERE reseller_id = ? AND status = 'active' AND expires_at > ?").all(resellerId, now);
-    const { userPayload } = await import("../routerCommands.js");
-    for (const v of activeVouchers) {
-      const plan = await db.prepare("SELECT * FROM plans WHERE id = ?").get(v.plan_id);
-      await db.prepare("INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES (?,?,?,?,?,?)")
-        .run(id("cmd"), routerId, "create_user", JSON.stringify(userPayload(v, plan)), "pending", now);
-    }
-
     // ROUTER_ID and API_KEY are returned ONLY in this one response —
     // exactly like the manual path, the server never re-sends the
-    // plaintext key again after this.
-    ok(res, [`ROUTER_ID ${routerId}`, `API_KEY ${apiKey}`, `SYNCED_VOUCHERS ${activeVouchers.length}`]);
+    // plaintext key again after this. Answer first: the router's fetch
+    // gives up after a few seconds, and a reseller with hundreds of active
+    // logins used to make this wait minutes, so the router never got its
+    // key (paired here, unpaired on the router).
+    ok(res, [`ROUTER_ID ${routerId}`, `API_KEY ${apiKey}`]);
+
+    // Then put every currently-active voucher on the router, in bulk.
+    syncActiveVouchers(resellerId, routerId).catch((e) => console.log("[agent/register] voucher sync failed:", e?.message));
   });
 
   // POST /api/agent/checkin — same semantics as /api/router/checkin,
   // just plain-text in and out instead of JSON, for the RouterOS agent.
   // body (form-encoded): router_id, api_key
   router.post("/api/agent/checkin", async (req, res, { body }) => {
-    // A legitimate router calls this every 30s (~30/15min). 120/15min/IP
-    // comfortably covers several routers sharing one NAT'd IP while
-    // still catching a flood.
-    if (await rateLimitByIp(req, res, "agent-checkin", { max: 120, windowMs: 15 * 60000, respond: "text" })) return;
+    // A router checks in every 15s (60/15min). 600/15min/IP covers ten
+    // routers sharing one NAT'd IP while still catching a flood.
+    if (await rateLimitByIp(req, res, "agent-checkin", { max: 600, windowMs: 15 * 60000, respond: "text" })) return;
     const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
     if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
 
@@ -280,7 +302,7 @@ export function registerAgentRoutes(router) {
     }
 
     const commands = await db.prepare(
-      "SELECT id, type, payload FROM router_commands WHERE router_id = ? AND status = 'pending' ORDER BY created_at ASC LIMIT 25"
+      "SELECT id, type, payload FROM router_commands WHERE router_id = ? AND status = 'pending' ORDER BY (CASE WHEN payload LIKE '%\"sync\":1%' THEN 1 ELSE 0 END), created_at ASC LIMIT 25"
     ).all(rt.router_id);
 
     // One line per command: CMD <id> <type> <username> <password> <deviceLimit> <bandwidthMbps>
@@ -294,7 +316,9 @@ export function registerAgentRoutes(router) {
   // POST /api/agent/commands/:id/ack
   // body (form-encoded): router_id, api_key, status (executed|failed), detail?
   router.post("/api/agent/commands/:id/ack", async (req, res, { params, body }) => {
-    if (await rateLimitByIp(req, res, "agent-checkin", { max: 120, windowMs: 15 * 60000, respond: "text" })) return;
+    // One ack per command: a freshly paired router confirms every active
+    // login at once, so acks get their own, larger allowance.
+    if (await rateLimitByIp(req, res, "agent-ack", { max: 3000, windowMs: 15 * 60000, respond: "text" })) return;
     const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
     if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
     if (!["executed", "failed"].includes(body.status)) return err(res, 400, "status must be executed or failed");
@@ -314,6 +338,20 @@ export function registerAgentRoutes(router) {
   // POST /api/agent/report
   // Router agent posts metrics + currently connected clients every 30s.
   // Body: { router_id, api_key, metrics: {cpu, ramUsed, ramTotal, uptime}, sessions: [{mac, ip, username, bytesIn, bytesOut, startedAt}] }
+  // POST /api/agent/used — logins the router has seen used (uptime > 0),
+  // sent every 10 minutes, so printed vouchers first used while the router
+  // was out of contact are still counted.
+  router.post("/api/agent/used", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "agent-used", { max: 60, windowMs: 15 * 60000, respond: "text" })) return;
+    const rt = await db.prepare("SELECT * FROM routers WHERE router_id = ?").get(body.router_id);
+    if (!rt || !verifyPassword(body.api_key || "", rt.api_key_hash)) return err(res, 401, "invalid router credentials");
+    const names = String(body.users || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 5000);
+    const now = Date.now();
+    let n = 0;
+    for (const u of names) if (await markFirstUse(rt.reseller_id, u, now)) n++;
+    ok(res, ["used accepted", "started=" + n]);
+  });
+
   router.post("/api/agent/report", async (req, res, { body }) => {
     // FIX: accept flat form encoding — heartbeat.rsc sends rid/key/cpu/...
     // Form-encoded bodies arrive as { rid, key, cpu, ramUsed, ramTotal, uptime, sessions? }
@@ -397,8 +435,28 @@ export function registerAgentRoutes(router) {
       const used = num(s.userTotal) + num(s.bytesIn) + num(s.bytesOut);
       await db.prepare("UPDATE vouchers SET bytes_used = GREATEST(COALESCE(bytes_used,0), ?), router_id = COALESCE(router_id, ?) WHERE username = ? AND reseller_id = ?")
         .run(used, router_id, s.username, rt.reseller_id);
+      await markFirstUse(rt.reseller_id, s.username, now);
     }
     return ok(res, ["report accepted", "metrics=" + (metrics ? "yes" : "no"), "sessions=" + (Array.isArray(sessions) ? sessions.length : 0)]);
   });
 
+}
+
+/** Queues every active voucher of a reseller onto one router (after pairing).
+ *  Marked sync:1 so they go after new purchases (see the command queries). */
+export async function syncActiveVouchers(resellerId, routerId) {
+  const now = Date.now();
+  const r = await db.prepare("SELECT service_paused_at, printed_held_at FROM resellers WHERE id = ?").get(resellerId);
+  if (!r || r.service_paused_at) return 0;
+  const vouchers = (await db.prepare("SELECT * FROM vouchers WHERE reseller_id = ? AND status = 'active' AND expires_at > ?").all(resellerId, now))
+    .filter((v) => !(r.printed_held_at && Number(v.starts_on_use) === 1 && !v.first_used_at));
+  const plans = new Map((await db.prepare("SELECT * FROM plans WHERE reseller_id = ?").all(resellerId)).map((p) => [p.id, p]));
+  const { userPayload } = await import("../routerCommands.js");
+  for (let i = 0; i < vouchers.length; i += 100) {
+    const chunk = vouchers.slice(i, i + 100);
+    const args = [];
+    for (const v of chunk) args.push(id("cmd"), routerId, "create_user", JSON.stringify({ ...userPayload(v, plans.get(v.plan_id) || null), sync: 1 }), "pending", now);
+    await db.prepare(`INSERT INTO router_commands (id, router_id, type, payload, status, created_at) VALUES ${chunk.map(() => "(?,?,?,?,?,?)").join(",")}`).run(...args);
+  }
+  return vouchers.length;
 }

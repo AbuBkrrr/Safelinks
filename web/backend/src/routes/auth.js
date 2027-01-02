@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import https from "node:https";
 import { db, id, genCode } from "../db.js";
-import { hashPassword, verifyPassword, signToken, hashAnswer, verifyAnswer } from "../auth.js";
+import { hashPassword, verifyPassword, signToken, hashAnswer, verifyAnswer, authenticate, signPurposeToken, verifyPurposeToken, newTotpSecret, checkTotp, sealSecret, openSecret } from "../auth.js";
 import { json } from "../http.js";
 import { rateLimitByIp, rateLimitByKey } from "../rateLimit.js";
 import { sendEmail } from "../email.js";
@@ -42,7 +42,7 @@ function normalizeEmailForSelfReferralCheck(email) {
 }
 
 // === CONFIG: Email verification + Google OAuth =============================
-const APP_URL = process.env.APP_URL || "https://www.safelinks.name.ng";
+const APP_URL = process.env.APP_URL || "https://safelinks.com.ng";
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 
@@ -118,21 +118,163 @@ async function verifyGoogleIdToken(idToken) {
   };
 }
 
+// A new reseller is locked ("pending") until they pay for a license,
+// redeem a product key or the super admin activates them, unless the
+// super admin has switched on a free trial (Settings > free trial days).
+async function startingStanding(now) {
+  const s = await db.prepare("SELECT reseller_trial_days FROM integration_settings WHERE id = 'singleton'").get();
+  const days = Math.max(0, Math.min(90, Number(s?.reseller_trial_days) || 0));
+  return days > 0 ? { status: "trial", expiry: now + days * 86400000 } : { status: "pending", expiry: now };
+}
+
+const PHONE_CURRENCY = [["234", "NGN"], ["254", "KES"], ["233", "GHS"], ["256", "UGX"], ["255", "TZS"], ["250", "RWF"], ["260", "ZMW"],
+  ["237", "XAF"], ["241", "XAF"], ["221", "XOF"], ["225", "XOF"], ["229", "XOF"], ["228", "XOF"], ["223", "XOF"], ["226", "XOF"], ["227", "XOF"],
+  ["212", "MAD"], ["27", "ZAR"], ["20", "EGP"], ["44", "GBP"]];
+function currencyForPhone(phone) {
+  let d = String(phone || "").replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (/^0[789]\d{9}$/.test(d)) return "NGN"; // local Nigerian format 080...
+  const hit = PHONE_CURRENCY.find(([cc]) => d.startsWith(cc));
+  return hit ? hit[1] : null;
+}
+
+function adminSession(admin) {
+  return {
+    token: signToken({ sub: admin.id, role: "super_admin" }), role: "super_admin",
+    user: { id: admin.id, email: admin.email, emailVerified: true, twoFactor: !!admin.totp_enabled },
+  };
+}
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function newRecoveryCodes() {
+  return Array.from({ length: 10 }, () => {
+    const b = randomBytes(8); let c = "";
+    for (let i = 0; i < 8; i++) c += RECOVERY_ALPHABET[b[i] % RECOVERY_ALPHABET.length];
+    return `${c.slice(0, 4)}-${c.slice(4)}`;
+  });
+}
+const normRecovery = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+// Checks a 6-digit app code (once per 30 s window, so a seen code can't be replayed)
+// or a one-time recovery code. Returns true and records the use.
+async function useSecondFactor(admin, code) {
+  const secret = openSecret(admin.totp_secret);
+  const step = secret ? checkTotp(secret, code) : null;
+  if (step != null) {
+    if (admin.totp_last_step != null && step <= Number(admin.totp_last_step)) return false;
+    const r = await db.prepare("UPDATE super_admins SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)").run(step, admin.id, step);
+    return (r.changes || 0) > 0;
+  }
+  const want = normRecovery(code);
+  if (want.length !== 8) return false;
+  let list = []; try { list = JSON.parse(admin.totp_recovery || "[]"); } catch {}
+  const i = list.findIndex((h) => verifyPassword(want, h));
+  if (i < 0) return false;
+  list.splice(i, 1);
+  await db.prepare("UPDATE super_admins SET totp_recovery = ? WHERE id = ?").run(JSON.stringify(list), admin.id);
+  return true;
+}
+
 export function registerAuthRoutes(router) {
+  // ---- Two-step login for the super admin --------------------------------
+  // POST /api/auth/2fa  { ticket, code }  -> session (code = 6 digits from the app, or a recovery code)
+  router.post("/api/auth/2fa", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "login-2fa", { max: 10, windowMs: 15 * 60000 })) return;
+    const t = verifyPurposeToken(body?.ticket, "2fa");
+    if (!t) return json(res, 401, { error: "That took too long. Please log in again." });
+    if (await rateLimitByKey(res, `login-2fa:${t.sub}`, { max: 6, windowMs: 15 * 60000 })) return;
+    const admin = await db.prepare("SELECT * FROM super_admins WHERE id = ?").get(t.sub);
+    if (!admin || !admin.totp_enabled) return json(res, 401, { error: "Please log in again." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 401, { error: "Wrong code. Check the time on your phone and try the newest code." });
+    return json(res, 200, adminSession({ ...admin, totp_enabled: 1 }));
+  });
+
+  const adminOnly = async (req, res) => {
+    const a = authenticate(req, "super_admin");
+    if (!a.ok) { json(res, a.status, { error: a.error }); return null; }
+    const admin = await db.prepare("SELECT * FROM super_admins WHERE id = ?").get(a.user.sub);
+    if (!admin) { json(res, 401, { error: "Please log in again." }); return null; }
+    return admin;
+  };
+  const recoveryLeft = (a) => { try { return JSON.parse(a.totp_recovery || "[]").length; } catch { return 0; } };
+
+  router.get("/api/admin/2fa", async (req, res) => {
+    const admin = await adminOnly(req, res); if (!admin) return;
+    json(res, 200, { enabled: !!admin.totp_enabled, recoveryLeft: recoveryLeft(admin) });
+  });
+
+  // Step 1 of turning it on: a new secret for the authenticator app (not active until confirmed).
+  router.post("/api/admin/2fa/setup", async (req, res) => {
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (admin.totp_enabled) return json(res, 400, { error: "Two-step login is already on." });
+    const secret = newTotpSecret();
+    await db.prepare("UPDATE super_admins SET totp_secret = ?, totp_last_step = NULL WHERE id = ?").run(sealSecret(secret), admin.id);
+    const label = encodeURIComponent(`SafeLinks:${admin.email}`);
+    json(res, 200, { secret, uri: `otpauth://totp/${label}?secret=${secret}&issuer=SafeLinks&algorithm=SHA1&digits=6&period=30` });
+  });
+
+  // Step 2: the first code from the app proves it's set up; returns 10 one-time recovery codes (shown once).
+  router.post("/api/admin/2fa/enable", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-enable", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (admin.totp_enabled) return json(res, 400, { error: "Two-step login is already on." });
+    const secret = openSecret(admin.totp_secret);
+    const step = secret ? checkTotp(secret, body?.code) : null;
+    if (step == null) return json(res, 400, { error: "That code doesn't match. Type the 6 digits the app shows now." });
+    const codes = newRecoveryCodes();
+    await db.prepare("UPDATE super_admins SET totp_enabled = 1, totp_last_step = ?, totp_recovery = ? WHERE id = ?")
+      .run(step, JSON.stringify(codes.map((c) => hashPassword(normRecovery(c)))), admin.id);
+    json(res, 200, { enabled: true, recoveryCodes: codes });
+  });
+
+  // New recovery codes (the old ones stop working). Needs a current code.
+  router.post("/api/admin/2fa/recovery", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-manage", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (!admin.totp_enabled) return json(res, 400, { error: "Two-step login is off." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 400, { error: "Wrong code." });
+    const codes = newRecoveryCodes();
+    await db.prepare("UPDATE super_admins SET totp_recovery = ? WHERE id = ?").run(JSON.stringify(codes.map((c) => hashPassword(normRecovery(c)))), admin.id);
+    json(res, 200, { recoveryCodes: codes });
+  });
+
+  // Turning it off needs both the password and a current code.
+  router.post("/api/admin/2fa/disable", async (req, res, { body }) => {
+    if (await rateLimitByIp(req, res, "2fa-manage", { max: 10, windowMs: 15 * 60000 })) return;
+    const admin = await adminOnly(req, res); if (!admin) return;
+    if (!admin.totp_enabled) return json(res, 200, { enabled: false });
+    if (!body?.password || !verifyPassword(String(body.password), admin.password_hash)) return json(res, 400, { error: "Wrong password." });
+    if (!(await useSecondFactor(admin, body?.code))) return json(res, 400, { error: "Wrong code." });
+    await db.prepare("UPDATE super_admins SET totp_enabled = 0, totp_secret = NULL, totp_recovery = NULL, totp_last_step = NULL WHERE id = ?").run(admin.id);
+    json(res, 200, { enabled: false });
+  });
+
+  // GET /api/auth/me — who this token belongs to (the router installer uses it to stay signed in).
+  router.get("/api/auth/me", async (req, res) => {
+    const a = authenticate(req);
+    if (!a.ok) return json(res, a.status, { error: a.error });
+    if (a.user.role === "reseller") {
+      const r = await db.prepare("SELECT id, email, company_name, phone, status, email_verified FROM resellers WHERE id = ?").get(a.user.resellerId || a.user.sub);
+      if (!r) return json(res, 401, { error: "Please log in again." });
+      return json(res, 200, { role: "reseller", user: { id: r.id, email: r.email, companyName: r.company_name, phone: r.phone || null, status: r.status, emailVerified: !!r.email_verified } });
+    }
+    return json(res, 200, { role: a.user.role, user: { id: a.user.sub } });
+  });
+
   // POST /api/auth/login — checks super_admins first, then resellers.
   router.post("/api/auth/login", async (req, res, { body }) => {
     if (await rateLimitByIp(req, res, "login", { max: 10, windowMs: 15 * 60000 })) return;
     let { email, password } = body;
     if (email) email = email.trim().toLowerCase();
     if (!email || !password) return json(res, 400, { error: "email and password are required" });
+    // Per-account limit too: guessing one password from many addresses.
+    if (await rateLimitByKey(res, `login-acct:${email}`, { max: 8, windowMs: 15 * 60000 })) return;
 
     const admin = await db.prepare("SELECT * FROM super_admins WHERE email = ?").get(email);
     if (admin && verifyPassword(password, admin.password_hash)) {
-      const token = signToken({ sub: admin.id, role: "super_admin" });
-      return json(res, 200, {
-        token, role: "super_admin",
-        user: { id: admin.id, email: admin.email, emailVerified: true },
-      });
+      // Two-step login: the password alone only earns a 5-minute ticket for the code screen.
+      if (admin.totp_enabled) {
+        return json(res, 200, { twoFactorRequired: true, ticket: signPurposeToken("2fa", { sub: admin.id }, 300) });
+      }
+      return json(res, 200, adminSession(admin));
     }
 
     const reseller = await db.prepare("SELECT * FROM resellers WHERE email = ?").get(email);
@@ -162,7 +304,7 @@ export function registerAuthRoutes(router) {
     if (phone) phone = String(phone).trim();
 
     if (!email || !password || !companyName) {
-      return json(res, 400, { error: "email, password, and companyName are required" });
+      return json(res, 400, { error: "WiFi business name, email and password are required" });
     }
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       return json(res, 400, { error: "That doesn't look like a valid email address" });
@@ -174,6 +316,13 @@ export function registerAuthRoutes(router) {
     // Phone is now REQUIRED — used for WhatsApp delivery + account recovery.
     // Accept Nigerian/global formats; strip spaces/dashes/brackets before checking.
     const phoneDigits = phone ? phone.replace(/[\s\-()]/g, "") : "";
+    {
+      const { normalizePhone } = await import("../notify.js");
+      const np = normalizePhone(phoneDigits);
+      if (np && await db.prepare("SELECT 1 FROM resellers WHERE verified_phone = ?").get(np)) {
+        return json(res, 409, { error: "This phone number already belongs to a SafeLinks account. Log in to that account instead." });
+      }
+    }
     if (!phoneDigits || !/^\+?[1-9]\d{6,14}$/.test(phoneDigits)) {
       return json(res, 400, {
         error: "A valid phone number is required (e.g. +2348000000000)",
@@ -226,16 +375,24 @@ export function registerAuthRoutes(router) {
       ).get(body.referralCode.trim().toUpperCase());
     }
 
+    const start = await startingStanding(now);
     await db.prepare(`INSERT INTO resellers
       (id,email,password_hash,company_name,phone,license_key,status,subscription_plan,subscription_expiry,ssid,portal_title,color,security_question,security_answer_hash,referral_code,referred_by,email_verified,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(
         resellerId, email, hashPassword(password), companyName, phoneDigits,
-        licenseKey, "pending", "basic", now + 7 * 24 * 60 * 60 * 1000,
+        licenseKey, start.status, "basic", start.expiry,
         `${ssidBase}-WiFi`, `Welcome to ${companyName}`, color,
         securityQuestion.trim(), hashAnswer(securityAnswer),
         referralCode, referrer?.id || null, false, now
       );
+    // Price in the reseller's own money: a +234 number means naira, etc.
+    const cur = currencyForPhone(phoneDigits);
+    if (cur) await db.prepare("UPDATE resellers SET currency = ? WHERE id = ?").run(cur, resellerId);
+    if (body.mkt && typeof body.mkt === "object") {
+      const ms = String(body.mkt.slug || "").slice(0, 64), md = String(body.mkt.deviceKey || "").slice(0, 80);
+      await db.prepare("UPDATE resellers SET mkt_slug = ?, mkt_device_key = ? WHERE id = ?").run(ms, md || null, resellerId);
+    }
 
     if (referrer) {
       const bonusRow = await db.prepare(
@@ -295,7 +452,7 @@ export function registerAuthRoutes(router) {
       token, role: "reseller",
       user: {
         id: resellerId, email, companyName, phone: phoneDigits,
-        status: "pending", referralCode, emailVerified: false,
+        status: start.status, referralCode, emailVerified: false,
       },
       emailVerificationSent: true,
     });
@@ -354,6 +511,12 @@ export function registerAuthRoutes(router) {
   // POST /api/auth/google — body { idToken }.
   // Frontend obtains the ID token via Google Sign-In (Google Identity Services).
   // We verify it with Google, then find-or-create a reseller and issue our JWT.
+  // Which sign-in buttons apps should show. Google needs both the client ID
+  // and secret on the server (the Setup app uses the code exchange).
+  router.get("/api/auth/providers", async (req, res) => {
+    json(res, 200, { google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) });
+  });
+
   router.post("/api/auth/google", async (req, res, { body }) => {
     if (await rateLimitByIp(req, res, "google-login", { max: 20, windowMs: 15 * 60000 })) return;
   // Installer OAuth code exchange — accepts { code, redirectUri } instead of { idToken }
@@ -439,12 +602,13 @@ export function registerAuthRoutes(router) {
       // they set one through the password-reset flow.
       const placeholderHash = hashPassword(randomBytes(32).toString("hex"));
 
+      const start = await startingStanding(now);
       await db.prepare(`INSERT INTO resellers
         (id,email,password_hash,company_name,license_key,status,subscription_plan,subscription_expiry,ssid,portal_title,color,security_question,security_answer_hash,referral_code,google_id,email_verified,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           resellerId, info.email, placeholderHash, companyName,
-          licenseKey, "pending", "basic", now,
+          licenseKey, start.status, "basic", start.expiry,
           `${ssidBase}-WiFi`, `Welcome to ${companyName}`, color,
           "What city were you born in?", hashAnswer(randomBytes(8).toString("hex")),
           referralCode, info.googleId, true, now

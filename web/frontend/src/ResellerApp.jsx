@@ -13,6 +13,7 @@ import {
 } from "./ui.jsx";
 import { api, fileToBase64 } from "./api.js";
 import { useResource, usePollingResource } from "./hooks.js";
+import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
 import { useOfflineResource } from "./offline/useOfflineResource.js";
 import { SyncProvider, useSyncStatus, queueOfflineAction } from "./offline/syncContext.jsx";
 import { getPendingBlob, deletePendingBlob } from "./offline/offlineStore.js";
@@ -158,6 +159,10 @@ function getExpiryCountdown(expiresAt) {
 
 export default function ResellerApp({ session, onExit, notify }) {
   const [tab, setTab] = useState("growth");
+  // Pay-as-you-go: yesterday's fees unpaid -> only the License tab (to pay).
+  const feesState = useResource(() => http.get("/api/reseller/fees"), []);
+  const feesLocked = !!feesState.data?.locked;
+  useEffect(() => { if (feesLocked && tab !== "license") setTab("license"); }, [feesLocked, tab]);
   const [countdownNow, setCountdownNow] = useState(Date.now());
   const [voucherGenForm, setVoucherGenForm] = useState({ count: 10, planId: "" });
   const [generatedVouchers, setGeneratedVouchers] = useState(null);
@@ -175,15 +180,17 @@ export default function ResellerApp({ session, onExit, notify }) {
   const bankInfo = useResource(() => api.reseller.platformBankInfo(), []);
   const support = useOfflineResource(() => api.reseller.support(), "support", [], (r) => r.tickets);
   const customerSupport = useOfflineResource(() => api.reseller.customerSupport(), "customerSupport", [], (r) => r.tickets);
-  const notifications = useResource(() => api.reseller.notifications(), [], (r) => r.notifications);
+  const notifications = usePollingResource(() => api.reseller.notifications(), [], (r) => r.notifications, 15000);
   const referrals = useResource(() => api.reseller.referrals(), []);
 
   const openTickets = (support.data || []).filter((t) => t.status === "open").length;
   const openCustomerTickets = (customerSupport.data || []).filter((t) => t.status === "open").length;
   const unreadNotifs = (notifications.data || []).filter((n) => !n.read).length;
   const pendingCount = (pending.data || []).filter((r) => r.status === "pending").length;
-  const licenseExpired = license.data
-    ? (Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now())
+  const accountPending = license.data?.status === "pending";
+  const accountSuspended = license.data?.status === "suspended";
+  const licenseExpired = license.data && !accountPending
+    ? (accountSuspended || (license.data.billing !== "percent" && Number(license.data.subscription_expiry) > 0 && Number(license.data.subscription_expiry) < Date.now()))
     : false;
   // Applies to everything the reseller charges their own end-users
   // (plans, vouchers, revenue) — NOT the platform license fee paid to
@@ -224,14 +231,42 @@ export default function ResellerApp({ session, onExit, notify }) {
     if (!voucherGenForm.planId) return notify("Choose a plan first.");
     try {
       const res = await api.reseller.generateVouchers(voucherGenForm);
+      if (res.needsPayment) {
+        // A flat fee per batch, paid on Paystack; the vouchers are made when they come back.
+        if (!window.confirm(`Pay ₦${Number(res.amount).toLocaleString()} to generate ${voucherGenForm.count || ""} vouchers?`.replace("  ", " "))) return;
+        window.location.href = res.checkoutUrl;
+        return;
+      }
       setGeneratedVouchers(res.vouchers);
       notify(`Generated ${res.count} vouchers.`);
       vouchers.refetch();
     } catch (err) { notify(err.message); }
   }
 
-  function downloadVouchersCsv() {
-    const list = (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
+  // Back from paying the generation fee: make the batch now.
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const ref = p.get("reference") || p.get("trxref");
+    if (!p.get("genpay") || !ref) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    setTab("vouchers");
+    notify("Payment received. Generating your vouchers…");
+    let tries = 0;
+    const attempt = () => api.reseller.confirmVoucherGeneration(ref).then((res) => {
+      if (res.generating && ++tries < 15) return setTimeout(attempt, 2000);
+      if (res.vouchers?.length) setGeneratedVouchers(res.vouchers);
+      notify(res.generating ? "Your vouchers are being made. They'll appear in the list shortly." : `Generated ${res.count} vouchers.`);
+      vouchers.refetch();
+    }).catch((err) => {
+      // Paystack can take a moment to confirm.
+      if (/hasn't gone through/.test(err.message) && ++tries < 8) return setTimeout(attempt, 3000);
+      notify(err.message);
+    });
+    attempt();
+  }, []);
+
+  function downloadVouchersCsv(only) {
+    const list = Array.isArray(only) ? only : (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
     if (!list.length) return;
     const header = "Voucher Code,Password,Plan,Expires At\n";
     const rows = list.map(v => {
@@ -248,12 +283,12 @@ export default function ResellerApp({ session, onExit, notify }) {
     URL.revokeObjectURL(url);
   }
 
-  function downloadQrCodes() {
-    const list = (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
+  function downloadQrCodes(only) {
+    const list = Array.isArray(only) ? only : (generatedVouchers && generatedVouchers.length > 0) ? generatedVouchers : (vouchers.data || []);
     if (!list.length) return;
     const rid = session?.user?.id || session?.user?.resellerId || "";
     const cards = list.map(function(v) {
-      var url = "https://www.safelinks.name.ng/portal/" + encodeURIComponent(rid) + "?voucher=" + encodeURIComponent(v.username);
+      var url = "https://safelinks.com.ng/portal/" + encodeURIComponent(rid) + "?voucher=" + encodeURIComponent(v.username);
       var qr = "https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=" + encodeURIComponent(url);
       var pi = (plans.data || []).find(function(p) { return p.id === v.plan_id; });
       var pname = pi ? pi.name : 'Standard';
@@ -283,6 +318,20 @@ export default function ResellerApp({ session, onExit, notify }) {
     try {
       await api.reseller.setVoucherStatus(id, status);
       notify(`Voucher ${status === "active" ? "resumed" : "paused"} — router will pick this up on its next check-in.`);
+      vouchers.refetch();
+    } catch (err) { notify(err.message); }
+  }
+  const [selV, setSelV] = useState(() => new Set());
+  const toggleV = (id) => setSelV((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const selectedVouchers = () => (vouchers.data || []).filter((v) => selV.has(v.id));
+  async function deleteSelectedVouchers() {
+    const ids = [...selV];
+    if (!ids.length) return;
+    if (!window.confirm(`Delete ${ids.length} voucher${ids.length > 1 ? "s" : ""}?\n\nAnyone using them is disconnected and the codes stop working. This can't be undone.`)) return;
+    try {
+      const r = await api.reseller.bulkDeleteVouchers(ids);
+      notify(`${r.deleted} voucher${r.deleted === 1 ? "" : "s"} deleted.`);
+      setSelV(new Set());
       vouchers.refetch();
     } catch (err) { notify(err.message); }
   }
@@ -699,15 +748,27 @@ export default function ResellerApp({ session, onExit, notify }) {
 
   const content = (
     <>
+      {accountPending && (
+        <div style={{ background: `${T.primary}12`, border: `1px solid ${T.primary}55`, borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Lock size={16} color={T.primary} />
+            <div style={{ fontSize: 13, color: T.ink }}><b>Your account isn't active yet.</b> Pay for a license (or redeem a product key) to start adding routers and selling WiFi. You can look around in the meantime.</div>
+          </div>
+          <Btn size="sm" onClick={() => setTab("license")}>Activate my account</Btn>
+        </div>
+      )}
       {licenseExpired && (
         <div style={{ background: `${T.warning}15`, border: `1px solid ${T.warning}55`, borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Lock size={16} color={T.warning} />
-            <div style={{ fontSize: 13, color: T.ink }}><b>License expired.</b> Submit a renewal transfer to keep vouchers running.</div>
+            <div style={{ fontSize: 13, color: T.ink }}><b>{accountSuspended ? "Account suspended." : "License expired."}</b> Renew your license to keep vouchers running.</div>
           </div>
           <Btn size="sm" tone={T.warning} onClick={() => setTab("license")}>Go to License</Btn>
         </div>
       )}
+
+      <SpokenAlerts notifications={notifications.data} />
+      <VerifyAccount notify={notify} />
 
       {tab === "vouchers" && (
         <Panel title="Generate Vouchers" style={{ marginBottom: 14 }}>
@@ -746,7 +807,7 @@ export default function ResellerApp({ session, onExit, notify }) {
                   <div key={v.id} style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6 }}>
                     <span style={{ fontWeight: 600 }}>{v.username}</span>
                     <button
-                      onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent('https://www.safelinks.name.ng/portal/' + encodeURIComponent(session?.user?.id || '') + '?voucher=' + v.username), '_blank')}
+                      onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent('https://safelinks.com.ng/portal/' + encodeURIComponent(session?.user?.id || '') + '?voucher=' + v.username), '_blank')}
                       style={{ background: 'none', border: '1px solid #cbd5e1', borderRadius: 4, cursor: 'pointer', padding: '2px 8px', fontSize: 11 }}
                     >
                       QR
@@ -767,10 +828,26 @@ export default function ResellerApp({ session, onExit, notify }) {
               <button onClick={downloadQrCodes} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, cursor: 'pointer', padding: '5px 12px', fontSize: 12, fontWeight: 500 }}>Download QR Codes</button>
             </div>
           </div>{(vouchers.data || []).length} issued</Badge>}>
+          {selV.size > 0 && (
+            <div style={{ position: "sticky", top: 0, zIndex: 2, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "10px 12px", marginBottom: 10, borderRadius: 10, background: T.primary + "12", border: `1px solid ${T.primary}33` }}>
+              <b style={{ fontSize: 13 }}>{selV.size} selected</b>
+              <div style={{ flex: 1 }} />
+              <Btn size="sm" variant="outline" onClick={() => downloadVouchersCsv(selectedVouchers())}>Download CSV</Btn>
+              <Btn size="sm" variant="outline" onClick={() => downloadQrCodes(selectedVouchers())}>Download QR codes</Btn>
+              <Btn size="sm" variant="soft" tone={T.danger} onClick={deleteSelectedVouchers}><Trash2 size={12} /> Delete</Btn>
+              <Btn size="sm" variant="ghost" onClick={() => setSelV(new Set())}>Clear</Btn>
+            </div>
+          )}
           {vouchers.loading ? <Loading /> : (
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", color: T.sub, fontSize: 11.5, textTransform: "uppercase" }}>
+                  <th style={{ padding: "6px 8px", width: 28 }}>
+                    <input type="checkbox" aria-label="Select all vouchers"
+                      checked={(vouchers.data || []).length > 0 && selV.size === (vouchers.data || []).length}
+                      ref={(el) => { if (el) el.indeterminate = selV.size > 0 && selV.size < (vouchers.data || []).length; }}
+                      onChange={(e) => setSelV(e.target.checked ? new Set((vouchers.data || []).map((v) => v.id)) : new Set())} />
+                  </th>
                   <th style={{ padding: "6px 8px" }}>Voucher Code</th><th>Plan</th><th>Sessions</th><th>Expires</th><th>Status</th><th></th>
                 </tr>
               </thead>
@@ -778,7 +855,8 @@ export default function ResellerApp({ session, onExit, notify }) {
                 {(vouchers.data || []).map((v) => {
                   const revealed = revealPw[v.id];
                   return (
-                    <tr key={v.id} style={{ borderTop: `1px solid ${T.border}` }}>
+                    <tr key={v.id} style={{ borderTop: `1px solid ${T.border}`, background: selV.has(v.id) ? T.primary + "0d" : undefined }}>
+                      <td style={{ padding: "10px 8px" }}><input type="checkbox" aria-label={"Select " + v.username} checked={selV.has(v.id)} onChange={() => toggleV(v.id)} /></td>
                       <td style={{ padding: "10px 8px", fontWeight: 600, fontFamily: "monospace" }}>{v.username}
                         <div style={{ fontWeight: 400, color: T.sub, fontSize: 11.5, fontFamily: "inherit" }}>{v.business}</div>
                       </td>
@@ -800,7 +878,7 @@ export default function ResellerApp({ session, onExit, notify }) {
                           ) : v.status === "paused" ? (
                             <Btn size="sm" variant="soft" tone={T.success} onClick={() => setVoucherStatus(v.id, "active")}><Play size={11} /></Btn>
                           ) : null}
-                          <Btn size="sm" variant="ghost" onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent('https://www.safelinks.name.ng/portal/' + (session?.user?.id || '') + '?voucher=' + v.username), '_blank')}>QR</Btn>
+                          <Btn size="sm" variant="ghost" onClick={() => window.open('https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=' + encodeURIComponent('https://safelinks.com.ng/portal/' + (session?.user?.id || '') + '?voucher=' + v.username), '_blank')}>QR</Btn>
                           <Btn size="sm" variant="ghost" tone={T.danger} onClick={() => deleteVoucher(v.id)}><Trash2 size={12} /></Btn>
                         </div>
                       </td>
@@ -958,11 +1036,26 @@ export default function ResellerApp({ session, onExit, notify }) {
             <div key={rt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "11px 4px", borderBottom: `1px solid ${T.border}` }}>
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13, fontFamily: "monospace" }}>{rt.router_id}</div>
-                <div style={{ fontSize: 11.5, color: T.sub }}>{rt.model} · {rt.firmware} · last check-in {timeAgo(rt.last_check_in)} · {rt.pendingCommands} command(s) pending</div>
+                <div style={{ fontSize: 11.5, color: T.sub }}>{({ openwrt: "OpenWrt / GL.iNet", omada: "TP-Link Omada", unifi: "Ubiquiti UniFi", ruijie: "Ruijie / Reyee" })[rt.platform] || "MikroTik"} · {rt.model} · {rt.firmware} · last check-in {timeAgo(rt.last_check_in)} · {rt.pendingCommands} command(s) pending</div>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Badge tone={statusColor(rt.status)}>{rt.status}</Badge>
-                <Btn size="sm" variant="outline" onClick={async () => { try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reboot`, {}); notify(r.message); } catch (e) { notify(e.message); } }}><RotateCw size={12} /> Reboot</Btn>
+                {["omada", "unifi"].includes(rt.platform) && (
+                  <Btn size="sm" variant="outline" tone={T.danger} onClick={async () => {
+                    if (!window.confirm("Disconnect this controller from SafeLinks?\n\nPhones already online keep their time. New customers can't buy until you connect it again.")) return;
+                    try {
+                      const list = await api.reseller.controllers();
+                      const c = (list.controllers || []).find((x) => x.routerId === rt.router_id);
+                      if (c) await api.reseller.removeController(c.id);
+                      notify("Controller disconnected"); routers.refetch?.();
+                    } catch (e) { notify(e.message); }
+                  }}><Trash2 size={12} /> Disconnect</Btn>
+                )}
+                {!["omada", "unifi"].includes(rt.platform) && <Btn size="sm" variant="outline" onClick={async () => { try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reboot`, {}); notify(r.message); } catch (e) { notify(e.message); } }}><RotateCw size={12} /> Reboot</Btn>}
+                {(!rt.platform || rt.platform === "mikrotik") && <Btn size="sm" variant="outline" onClick={async () => {
+                  if (!window.confirm("Reset this router and set it up again?\n\nIt wipes all the router's settings, then sets up the WiFi, hotspot and payments again by itself with your last WiFi name and password. Customers drop off for about 2-3 minutes and are reconnected automatically, with their time kept.")) return;
+                  try { const r = await http.post(`/api/reseller/routers/${rt.router_id}/reconfigure`, {}); notify(r.message); } catch (e) { notify(e.message); }
+                }}><RotateCw size={12} /> Reset &amp; set up again</Btn>}
               </div>
             </div>
           ))}
@@ -1267,13 +1360,16 @@ export default function ResellerApp({ session, onExit, notify }) {
 
       {tab === "license" && (
         <>
+        <FeesPanel notify={notify} bankInfo={bankInfo.data} onChange={() => feesState.refetch()} />
         <Panel title="License & subscription">
           {license.loading ? <Loading /> : license.data && (
             <>
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 16 }}>
                 <StatCard icon={Key} label="License key" value={license.data.license_key} tone={T.secondary} />
-                <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />
-                <StatCard icon={Package} label="Current tier" value={license.data.subscription_plan} tone={T.primary} />
+                {license.data.billing === "percent"
+                  ? <StatCard icon={Clock} label="Billing" value={`Pay as you go · ${Number((platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.fee_pct || 0)}% of sales`} tone={T.success} />
+                  : <StatCard icon={Clock} label="Expiry" value={licenseExpired ? "Expired" : new Date(license.data.subscription_expiry).toLocaleDateString()} tone={licenseExpired ? T.danger : T.success} />}
+                <StatCard icon={Package} label="Current tier" value={(platformPlans.data || []).find((p) => p.id === license.data.subscription_plan)?.name || license.data.subscription_plan} tone={T.primary} />
               </div>
 
               {license.data.pendingPayment ? (
@@ -1288,6 +1384,13 @@ export default function ResellerApp({ session, onExit, notify }) {
                 <PlanChooser
                   chosenPlanId={chosenPlanId} setChosenPlanId={setChosenPlanId} platformPlans={platformPlans} platformCurrency={platformCurrency}
                   onContinue={() => setLicenseStep("pay")} onCancel={() => setLicenseStep("view")}
+                  onPayg={async () => {
+                    try {
+                      const r = await http.post("/api/reseller/license/pay-as-you-go", { planId: chosenPlanId });
+                      notify(`You're on ${r.plan}: SafeLinks takes ${r.feePct}% of each sale, no monthly fee.`);
+                      setLicenseStep("view"); license.refetch(); platformPlans.refetch();
+                    } catch (e) { notify(e.message); }
+                  }}
                 />
               ) : (
                 bankInfo.data && (
@@ -1302,10 +1405,10 @@ export default function ResellerApp({ session, onExit, notify }) {
                           email={session?.user?.email}
                           customerName={session?.user?.companyName}
                           metadata={{ user_id: session?.user?.id, plan_id: chosenPlanId }}
-                          label={`?? Pay ${formatMoney(chosenPlanPrice, platformCurrency)} instantly`}
+                          label={`Pay ${formatMoney(chosenPlanPrice, platformCurrency)} instantly`}
                           onError={(msg) => notify(msg)}
                         />
-                        <div style={{ margin: "24px 0", textAlign: "center", fontSize: 12, color: T.sub }}>� or pay by bank transfer �</div>
+                        <div style={{ margin: "24px 0", textAlign: "center", fontSize: 12, color: T.sub }}>— or pay by bank transfer —</div>
                       </>
                     )}
                     <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Submit your license renewal transfer</div>
@@ -1537,7 +1640,7 @@ export default function ResellerApp({ session, onExit, notify }) {
         </>
       )}
       {tab === "notifications" && (
-        <Panel title="Notification center" action={<Btn size="sm" variant="ghost" onClick={markAllNotificationsRead}>{dt(dashboardLang, "markAllRead")}</Btn>}>
+        <Panel title="Notification center" action={<span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}><SoundToggle /><Btn size="sm" variant="ghost" onClick={markAllNotificationsRead}>{dt(dashboardLang, "markAllRead")}</Btn></span>}>
           {notifications.loading ? <Loading /> : (notifications.data || []).length === 0 ? <EmptyRow text="You're all caught up." /> : (
             notifications.data.slice().sort((a, b) => b.time - a.time).map((n) => (
               <div key={n.id} onClick={() => onNotificationClick(n)}
@@ -1615,24 +1718,214 @@ function SyncStatusBanner({ onSynced }) {
   );
 }
 
-function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCurrency, onContinue, onCancel }) {
+// Pay-as-you-go: SafeLinks' share of sales. Online sales are split by
+// Paystack automatically; cash sales are owed and paid here.
+// WhatsApp number + email, each confirmed with a 6-digit code. Until both
+// are done the dashboard is view-only (the server enforces it too).
+function VerifyAccount({ notify }) {
+  const v = useResource(() => http.get("/api/reseller/verification"), []);
+  const d = v.data;
+  if (!d || d.complete) return null;
+  const needPhone = d.phoneRequired && !d.phoneVerified;
+  const needEmail = d.emailRequired && !d.emailVerified;
+  return (
+    <Panel title="Verify your account to continue">
+      <div style={{ fontSize: 13.5, color: T.ink, lineHeight: 1.6, marginBottom: 12 }}>
+        Confirm your WhatsApp number and email, and add the bank account your customers' payments go to. Each can be used by one SafeLinks account only. Until then you can look around but not make changes.
+      </div>
+      <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+        {d.phoneRequired && <VerifyStep channel="phone" label="WhatsApp number" done={d.phoneVerified} initial={d.phone} notify={notify} onDone={v.refetch} />}
+        {d.emailRequired && <VerifyStep channel="email" label="Email" done={d.emailVerified} initial={d.email} notify={notify} onDone={v.refetch} />}
+        {d.payoutRequired && <PayoutStep done={d.payoutDone} accountName={d.payoutAccountName} notify={notify} onDone={v.refetch} />}
+      </div>
+      {!needPhone && !needEmail ? null : null}
+    </Panel>
+  );
+}
+
+function PayoutStep({ done, accountName, notify, onDone }) {
+  const [banks, setBanks] = useState(null);
+  const [bankCode, setBankCode] = useState("");
+  const [acct, setAcct] = useState("");
+  const [busy, setBusy] = useState(false);
+  const box = { border: `1px solid ${done ? T.success : T.border}`, borderRadius: 10, padding: 14, background: done ? `${T.success}10` : "#fff" };
+  useEffect(() => { if (!done) http.get("/api/reseller/payout/banks").then((r) => setBanks(r.banks || [])).catch((e) => { setBanks([]); notify(e.message); }); }, [done]);
+  if (done) return <div style={box}><b>Bank account for payouts</b><div style={{ marginTop: 6, color: T.success, fontWeight: 600 }}>✓ Added{accountName ? ` · ${accountName}` : ""}</div></div>;
+  const save = async () => {
+    setBusy(true);
+    try { const r = await http.post("/api/reseller/payout", { bankCode, accountNumber: acct }); notify(`Payouts go to ${r.accountName || "your account"}`); onDone(); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  return (
+    <div style={box}>
+      <b>Bank account for payouts</b>
+      <div style={{ fontSize: 12.5, color: T.sub, marginTop: 4 }}>Your share of every online payment is sent here automatically the next business day.</div>
+      <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+        <select style={inputStyle} value={bankCode} onChange={(e) => setBankCode(e.target.value)}>
+          <option value="">{banks === null ? "Loading banks…" : "Choose your bank"}</option>
+          {(banks || []).map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
+        </select>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input style={{ ...inputStyle, flex: 1 }} value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="10-digit account number" inputMode="numeric" />
+          <Btn size="sm" disabled={busy || !bankCode || acct.length !== 10} onClick={save}>Save</Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function VerifyStep({ channel, label, done, initial, notify, onDone }) {
+  const [target, setTarget] = useState(initial || "");
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const box = { border: `1px solid ${done ? T.success : T.border}`, borderRadius: 10, padding: 14, background: done ? `${T.success}10` : "#fff" };
+  if (done) return <div style={box}><b>{label}</b><div style={{ marginTop: 6, color: T.success, fontWeight: 600 }}>✓ Verified · {initial}</div></div>;
+  const send = async () => {
+    setBusy(true);
+    try { const r = await http.post("/api/reseller/verify/send", { channel, phone: channel === "phone" ? target : undefined }); setSent(true); notify(`Code sent to ${r.sentTo}${r.via === "sms" ? " by SMS" : channel === "phone" ? " on WhatsApp" : ""}`); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  const confirm = async () => {
+    setBusy(true);
+    try { await http.post("/api/reseller/verify/confirm", { channel, code }); notify(`${label} verified`); onDone(); }
+    catch (e) { notify(e.message); }
+    setBusy(false);
+  };
+  return (
+    <div style={box}>
+      <b>{label}</b>
+      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        {channel === "phone"
+          ? <input style={{ ...inputStyle, flex: 1, minWidth: 160 }} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="08031234567" inputMode="tel" />
+          : <div style={{ flex: 1, alignSelf: "center", fontSize: 13 }}>{target}</div>}
+        <Btn size="sm" disabled={busy} onClick={send}>{sent ? "Send again" : channel === "phone" ? "Send WhatsApp code" : "Email me a code"}</Btn>
+      </div>
+      {sent && (
+        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <input style={{ ...inputStyle, flex: 1, letterSpacing: 4, fontSize: 16 }} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" inputMode="numeric" />
+          <Btn size="sm" disabled={busy || code.length !== 6} onClick={confirm}>Verify</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FeesPanel({ notify, bankInfo, onChange }) {
+  const fees = useResource(() => http.get("/api/reseller/fees"), []);
+  const refresh = () => { fees.refetch(); onChange?.(); };
+  const [ref, setRef] = useState("");
+  const f = fees.data;
+  if (!f || !(f.feePct > 0 || f.owed > 0)) return null;
+  const naira = (n) => "₦" + Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+  return (
+    <div style={{ marginBottom: 14 }}>
+    <Panel title={`Pay as you go · ${f.feePct}% of each sale`}>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 12 }}>
+        <StatCard icon={TrendingUp} label="Sales this month" value={naira(f.monthSales)} tone={T.primary} />
+        <StatCard icon={CheckCircle2} label="SafeLinks fees paid this month" value={naira(f.monthCollected)} tone={T.success} />
+        <StatCard icon={AlertCircle} label="Fees owed (cash sales)" value={naira(f.owed)} tone={f.owed > 0 ? T.warning : T.success} />
+      </div>
+      {f.customersCut ? (
+        <div style={{ background: `${T.danger}18`, border: `2px solid ${T.danger}`, borderRadius: 10, padding: 12, fontSize: 13.5, marginBottom: 12, color: T.ink }}>
+          <b>Your customers are disconnected</b> because fees of <b>{naira(f.dueNow)}</b> are 2 days overdue, and your WiFi page has stopped selling.
+          Pay now: everyone reconnects automatically and their paused time is added back.
+        </div>
+      ) : f.locked && (
+        <div style={{ background: `${T.danger}12`, border: `1px solid ${T.danger}55`, borderRadius: 10, padding: 12, fontSize: 13.5, marginBottom: 12, color: T.ink }}>
+          <b>Your dashboard is paused</b> until yesterday's fees of <b>{naira(f.dueNow)}</b> are paid. Your customers are still online
+          {f.cutOffAt ? <>, but <b>they will be disconnected {new Date(f.cutOffAt).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" })}</b> if this is not paid</> : null}.
+        </div>
+      )}
+      <div style={{ fontSize: 12.5, color: T.sub, lineHeight: 1.6, marginBottom: 10 }}>
+        Online payments: SafeLinks' {f.feePct}% is taken automatically, you receive the rest. Cash sales (each printed voucher when it is first used, scratch cards): the {f.feePct}% is added here. Pay each day's fees by the next day to keep your dashboard open. Fees unpaid for 2 days disconnect your customers until paid.
+      </div>
+      {f.pendingPayment ? (
+        <div style={{ background: `${T.warning}12`, border: `1px solid ${T.warning}44`, borderRadius: 10, padding: 12, fontSize: 13 }}>
+          Your payment of <b>{naira(f.pendingPayment.amount)}</b> (ref {f.pendingPayment.reference}) is waiting for confirmation.
+        </div>
+      ) : f.owed > 0 && (
+        <div style={{ border: `1px solid ${T.border}`, borderRadius: 10, padding: 12 }}>
+          <div style={{ fontSize: 13, marginBottom: 10 }}>
+            You owe <b>{naira(f.owed)}</b>{f.dueNow > 0 ? <> (<b>{naira(f.dueNow)}</b> from before today)</> : <> from today's cash sales, due by tomorrow</>}.
+          </div>
+          <Btn onClick={async () => {
+            try { const r = await http.post("/api/reseller/fees/pay-online", {}); window.location.href = r.checkoutUrl; }
+            catch (e) { notify(e.message); }
+          }}>Pay {naira(f.owed)} now (card or transfer)</Btn>
+          <div style={{ fontSize: 12, color: T.sub, margin: "12px 0 6px" }}>
+            Or pay by bank transfer{bankInfo?.bank_account_number && <> to <b>{bankInfo.bank_name}</b> · {bankInfo.bank_account_number} · {bankInfo.bank_account_name}</>}, then enter the reference:
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input style={{ ...inputStyle, maxWidth: 260 }} placeholder="Transfer reference" value={ref} onChange={(e) => setRef(e.target.value)} />
+            <Btn disabled={!ref.trim()} onClick={async () => {
+              try { const r = await http.post("/api/reseller/fees/pay", { reference: ref.trim() }); notify(`Payment of ${naira(r.amount)} sent for confirmation.`); setRef(""); refresh(); }
+              catch (e) { notify(e.message); }
+            }}>I have paid</Btn>
+          </div>
+        </div>
+      )}
+    </Panel>
+    </div>
+  );
+}
+
+function PlanChooser({ chosenPlanId, setChosenPlanId, platformPlans, platformCurrency, onContinue, onCancel, onPayg }) {
   const list = platformPlans.data || [];
+  const chosen = list.find((p) => p.id === chosenPlanId);
+  const [mode, setMode] = useState("fixed"); // for plans that offer both
+  const isPayg = chosen?.billing_type === "percent" || (chosen?.billing_type === "both" && mode === "percent");
   return (
     <div>
       <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Choose your platform plan</div>
       {platformPlans.loading ? <Loading /> : list.length === 0 ? <EmptyRow text="No platform plans available — contact Super Admin support." /> : (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px,1fr))", gap: 12, marginBottom: 14 }}>
         {list.map((p) => (
-          <div key={p.id} onClick={() => setChosenPlanId(p.id)} style={{ border: `2px solid ${chosenPlanId === p.id ? T.primary : T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
+          <div key={p.id} onClick={() => { if (p.id !== chosenPlanId) setMode("fixed"); setChosenPlanId(p.id); }} style={{ border: `2px solid ${chosenPlanId === p.id ? T.primary : T.border}`, borderRadius: 10, padding: 14, cursor: "pointer" }}>
             <div style={{ fontWeight: 700, fontSize: 14 }}>{p.name}</div>
-            <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
-            <div style={{ fontSize: 11.5, color: T.sub }}>Up to {p.maxClients ?? p.max_clients} clients · {p.maxDevicesPerClient ?? p.max_devices_per_client} devices/client</div>
+            {p.billing_type === "percent" ? (
+              <>
+                <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{Number(p.fee_pct)}%<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}> of each sale</span></div>
+                <div style={{ fontSize: 11.5, color: T.success, fontWeight: 600, marginBottom: 4 }}>No monthly fee · pay as you go</div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 20, fontWeight: 700, color: T.primary, margin: "6px 0" }}>{formatMoney(p.price, platformCurrency)}<span style={{ fontSize: 11, color: T.sub, fontWeight: 500 }}>/mo</span></div>
+                {p.billing_type === "both" && <div style={{ fontSize: 11.5, color: T.success, fontWeight: 600, marginBottom: 4 }}>or {Number(p.fee_pct)}% of each sale, no monthly fee</div>}
+              </>
+            )}
+            {p.description && <div style={{ fontSize: 11.5, color: T.sub, marginBottom: 4 }}>{p.description}</div>}
+            <div style={{ fontSize: 11.5, color: T.sub }}>Up to {p.maxClients ?? p.max_clients} clients · {p.maxDevicesPerClient ?? p.max_devices_per_client ?? p.max_devices} devices/client</div>
           </div>
         ))}
       </div>
       )}
+      {chosen?.billing_type === "both" && (
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>How do you want to pay for {chosen.name}?</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px,1fr))", gap: 10 }}>
+            {[
+              ["fixed", `${formatMoney(chosen.price, platformCurrency)} every month`, "Keep 100% of every sale. Best when you sell a lot."],
+              ["percent", `${Number(chosen.fee_pct)}% of each sale`, "Nothing to pay now or monthly. Best when you're starting out."],
+            ].map(([k, title, sub]) => (
+              <label key={k} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: 12, borderRadius: 10, cursor: "pointer",
+                border: `2px solid ${mode === k ? T.primary : T.border}`, background: mode === k ? `${T.primary}0d` : "#fff" }}>
+                <input type="radio" name="billmode" checked={mode === k} onChange={() => setMode(k)} style={{ accentColor: T.primary, marginTop: 3 }} />
+                <span><b style={{ fontSize: 13.5 }}>{title}</b><div style={{ fontSize: 12, color: T.sub, marginTop: 2 }}>{sub}</div></span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       <div style={{ display: "flex", gap: 8 }}>
-        <Btn onClick={onContinue} disabled={!chosenPlanId}>Continue to payment <ChevronRight size={14} /></Btn>
+        {isPayg ? (
+          <Btn onClick={onPayg}>Start pay-as-you-go (no payment now) <ChevronRight size={14} /></Btn>
+        ) : (
+          <Btn onClick={onContinue} disabled={!chosenPlanId}>Continue to payment <ChevronRight size={14} /></Btn>
+        )}
         <Btn variant="ghost" onClick={onCancel}>Cancel</Btn>
       </div>
     </div>
