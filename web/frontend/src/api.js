@@ -111,6 +111,8 @@ export const api = {
   // --- Super Admin ---
   admin: {
     resellers: () => get("/api/admin/resellers"),
+    usage: () => get("/api/admin/usage"),
+    usageFees: (id) => get(`/api/admin/usage/${id}/fees`),
     routersLive: () => get("/api/admin/routers/live"),
     setResellerStatus: (id, status, days) => put(`/api/admin/resellers/${id}/status`, { status, days }),
     resetResellerPassword: (id) => post(`/api/admin/resellers/${id}/reset-password`, {}),

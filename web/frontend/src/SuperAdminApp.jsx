@@ -11,6 +11,7 @@ import {
 import { api, fileToBase64, http } from "./api.js";
 import TwoFactorPanel from "./TwoFactorPanel.jsx";
 import MarketingTab from "./MarketingTab.jsx";
+import UsageFeesTab from "./UsageFeesTab.jsx";
 import { useResource, usePollingResource } from "./hooks.js";
 import SpokenAlerts, { SoundToggle } from "./SpokenAlerts.jsx";
 import { LANGUAGES } from "./i18n.js";
@@ -163,6 +164,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
   const tabs = [
     { key: "overview", label: dt(dashboardLang, "tabOverview"), icon: BarChart3 },
     { key: "resellers", label: dt(dashboardLang, "tabResellers"), icon: Building2 },
+    { key: "usage", label: "Usage & fees", icon: DollarSign },
     { key: "plans", label: dt(dashboardLang, "tabPlans"), icon: Package },
     { key: "installs", label: dt(dashboardLang, "tabInstalls"), icon: Router },
     { key: "sessions", label: dt(dashboardLang, "tabSessions"), icon: Activity },
@@ -1175,6 +1177,7 @@ export default function SuperAdminApp({ session, onExit, notify }) {
       )}
 
       {tab === "marketing" && <MarketingTab />}
+      {tab === "usage" && <UsageFeesTab />}
 
       {tab === "settings" && (
         <Panel title="Contact & bank settings">

@@ -271,6 +271,80 @@ export function registerSuperAdminRoutes(router) {
     json(res, 200, { resellers });
   });
 
+  // Super Admin: per-reseller usage and pay-as-you-go fees, in one view.
+  // A voucher counts as "used" once a customer has it: sold online (those are
+  // made at the moment of sale), redeemed, or a printed card first used.
+  router.get("/api/admin/usage", async (req, res) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const { startOfToday } = await import("../fees.js");
+    const now = Date.now();
+    const m = new Date(); m.setDate(1); m.setHours(0, 0, 0, 0);
+    const month = m.getTime();
+    const today = startOfToday();
+    const USED = "(v.first_used_at IS NOT NULL OR v.redeemed_at IS NOT NULL OR COALESCE(v.starts_on_use,0) = 0)";
+    const [rs, vs, fs, ps] = await Promise.all([
+      db.prepare(
+        `SELECT r.id, r.company_name, r.email, r.status, r.billing_choice, r.service_paused_at, r.subscription_plan,
+                pp.name AS plan_name, pp.billing_type, pp.fee_pct
+         FROM resellers r LEFT JOIN platform_plans pp ON pp.id = r.subscription_plan`
+      ).all(),
+      db.prepare(
+        `SELECT v.reseller_id,
+           COUNT(*) AS made,
+           SUM(CASE WHEN ${USED} THEN 1 ELSE 0 END) AS used,
+           SUM(CASE WHEN ${USED} AND v.status = 'active' AND (v.expires_at IS NULL OR v.expires_at > ?) THEN 1 ELSE 0 END) AS live,
+           SUM(CASE WHEN NOT ${USED} AND v.status IN ('active','unused') THEN 1 ELSE 0 END) AS waiting,
+           SUM(CASE WHEN v.status = 'expired' OR (${USED} AND v.expires_at IS NOT NULL AND v.expires_at <= ?) THEN 1 ELSE 0 END) AS expired,
+           SUM(CASE WHEN ${USED} AND COALESCE(v.first_used_at, v.redeemed_at, v.created_at) >= ? THEN 1 ELSE 0 END) AS used_month
+         FROM vouchers v GROUP BY v.reseller_id`
+      ).all(now, now, month),
+      db.prepare(
+        `SELECT reseller_id,
+           SUM(CASE WHEN status = 'owed' THEN fee_amount ELSE 0 END) AS owed,
+           SUM(CASE WHEN status = 'owed' AND payment_request_id IS NULL AND created_at < ? THEN fee_amount ELSE 0 END) AS overdue,
+           SUM(CASE WHEN status = 'owed' AND payment_request_id IS NOT NULL THEN fee_amount ELSE 0 END) AS awaiting,
+           SUM(CASE WHEN status IN ('collected','paid') AND created_at >= ? THEN fee_amount ELSE 0 END) AS got_month,
+           SUM(CASE WHEN status IN ('collected','paid') THEN fee_amount ELSE 0 END) AS got_all,
+           SUM(CASE WHEN created_at >= ? THEN sale_amount ELSE 0 END) AS fee_sales_month,
+           MIN(CASE WHEN status = 'owed' THEN created_at END) AS owed_since
+         FROM platform_fees GROUP BY reseller_id`
+      ).all(today, month, month),
+      db.prepare(
+        `SELECT reseller_id, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
+         FROM payments WHERE status IN ('paid','completed') AND COALESCE(paid_at, time) >= ? GROUP BY reseller_id`
+      ).all(month),
+    ]);
+    const by = (rows) => Object.fromEntries(rows.map((r) => [r.reseller_id, r]));
+    const V = by(vs), F = by(fs), P = by(ps);
+    const num = (x) => Math.round(Number(x || 0) * 100) / 100;
+    const resellers = rs.map((r) => {
+      const v = V[r.id] || {}, f = F[r.id] || {}, p = P[r.id] || {};
+      const billing = r.billing_type === "both" ? (r.billing_choice || null) : (r.billing_type || "fixed");
+      const overdue = num(f.overdue);
+      return {
+        id: r.id, companyName: r.company_name, email: r.email, status: r.status,
+        planName: r.plan_name || r.subscription_plan || "-",
+        billing: billing || "fixed", billingChosen: r.billing_type !== "both" || !!r.billing_choice,
+        feePct: billing === "percent" ? Number(r.fee_pct) || 0 : 0,
+        vouchers: { made: Number(v.made || 0), used: Number(v.used || 0), live: Number(v.live || 0), waiting: Number(v.waiting || 0), expired: Number(v.expired || 0), usedMonth: Number(v.used_month || 0) },
+        onlineSalesMonth: num(p.total), onlinePaymentsMonth: Number(p.n || 0),
+        fees: { owed: num(f.owed), overdue, awaiting: num(f.awaiting), collectedMonth: num(f.got_month), collectedAll: num(f.got_all), salesMonth: num(f.fee_sales_month), owedSince: f.owed_since ? Number(f.owed_since) : null },
+        locked: overdue > 0,
+        customersCut: !!r.service_paused_at,
+      };
+    }).sort((a, b) => (b.fees.owed - a.fees.owed) || (b.vouchers.used - a.vouchers.used) || a.companyName.localeCompare(b.companyName));
+    json(res, 200, { resellers, monthStart: month });
+  });
+
+  // One reseller's recent fee lines (each sale SafeLinks takes a share of).
+  router.get("/api/admin/usage/:id/fees", async (req, res, { params }) => {
+    if (!requireSuperAdmin(req, res)) return;
+    const rows = await db.prepare(
+      "SELECT source, ref, sale_amount, fee_pct, fee_amount, currency, status, created_at, paid_at FROM platform_fees WHERE reseller_id = ? ORDER BY created_at DESC LIMIT 200"
+    ).all(params.id);
+    json(res, 200, { fees: rows });
+  });
+
   // Super Admin: give a reseller a new temporary password (for when they
   // are locked out). Shown once to the Super Admin, who passes it on.
   router.post("/api/admin/resellers/:id/reset-password", async (req, res, { params }) => {
